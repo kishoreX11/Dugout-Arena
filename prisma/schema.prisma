@@ -1,0 +1,333 @@
+// Dugout Arena — Cricket Auction Platform database schema (SQLite)
+// All money values are INTEGER lakh (₹1 L). 100 lakh = 1 crore.
+// Enums are stored as plain strings (SQLite) and validated via shared zod schemas.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ── Identity ─────────────────────────────────────────────────────────────────
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  passwordHash String
+  displayName  String
+  isModerator  Boolean   @default(false)
+  createdAt    DateTime  @default(now())
+  sessions     Session[]
+}
+
+/// A session is issued to every visitor (guest or signed-in). The cookie holds
+/// the raw token; only its SHA-256 hash is persisted.
+model Session {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String?
+  guestName String?
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+/// Short-lived bearer tickets used to authenticate socket connections.
+model SocketTicket {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  sessionId String
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+
+  @@index([expiresAt])
+}
+
+// ── Catalog (seed data) ──────────────────────────────────────────────────────
+
+model Franchise {
+  id             String @id @default(cuid())
+  key            String @unique
+  name           String
+  city           String
+  shortName      String
+  primaryColor   String
+  secondaryColor String
+  order          Int
+}
+
+model Player {
+  id                  String                   @id @default(cuid())
+  key                 String                   @unique
+  name                String
+  shortName           String?
+  role                String // BATTER | BOWLER | ALL_ROUNDER | WICKETKEEPER
+  secondaryRole       String?
+  nationality         String
+  isOverseas          Boolean
+  isCapped            Boolean                  @default(true)
+  battingStyle        String
+  bowlingStyle        String
+  basePrice           Int
+  rating              Int
+  isMarquee           Boolean
+  isAuctionEligible   Boolean                  @default(true)
+  applicableModesJson String? // ["MEGA", "MINI"]
+  playerSetId         String?
+  debutSeason         Int?
+  lastSeason          Int?
+  statsJson           String
+  seasons             PlayerSeason[]
+  franchiseHistories  PlayerFranchiseHistory[]
+  set                 PlayerSet?               @relation(fields: [playerSetId], references: [id], onDelete: SetNull)
+
+  @@index([role])
+  @@index([isOverseas])
+  @@index([isCapped])
+  @@index([isMarquee])
+  @@index([isAuctionEligible])
+  @@index([playerSetId])
+}
+
+model PlayerSeason {
+  id             String  @id @default(cuid())
+  playerId       String
+  season         Int // 2008..2025
+  franchiseKey   String
+  matches        Int     @default(0)
+  runs           Int     @default(0)
+  battingAverage Float?
+  strikeRate     Float?
+  highestScore   Int?
+  centuries      Int     @default(0)
+  fifties        Int     @default(0)
+  wickets        Int     @default(0)
+  bowlingAverage Float?
+  economy        Float?
+  bestBowling    String?
+  catches        Int     @default(0)
+  player         Player  @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@unique([playerId, season, franchiseKey])
+  @@index([playerId])
+  @@index([season])
+  @@index([franchiseKey])
+}
+
+model PlayerFranchiseHistory {
+  id           String @id @default(cuid())
+  playerId     String
+  franchiseKey String
+  seasonsJson  String // e.g. "[2008, 2009, 2010]"
+  player       Player @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@unique([playerId, franchiseKey])
+  @@index([playerId])
+  @@index([franchiseKey])
+}
+
+model PlayerSet {
+  id          String   @id @default(cuid())
+  key         String   @unique
+  name        String
+  category    String
+  order       Int
+  description String?
+  players     Player[]
+
+  @@index([order])
+}
+
+/// Versioned rule profiles — never hardcoded into business logic.
+model RuleProfile {
+  id                    String   @id @default(cuid())
+  name                  String
+  version               Int
+  format                String // MEGA | MINI
+  purse                 Int
+  minSquad              Int
+  maxSquad              Int
+  maxOverseas           Int
+  bidTiersJson          String
+  bidSeconds            Int
+  extensionSeconds      Int
+  nominationSeconds     Int
+  allowSpectators       Boolean
+  spectatorChat         Boolean
+  enforceMinSquadReserve Boolean
+  marqueeFirst          Boolean
+  retentionPolicy       String   @default("NONE") // NONE | OPTIONAL | PRESET
+  maxRetentions         Int      @default(6)
+  retentionReferenceSeason Int   @default(2025)
+  createdAt             DateTime @default(now())
+  rooms                 Room[]
+}
+
+// ── Auction rooms ────────────────────────────────────────────────────────────
+
+model Room {
+  id                        String       @id @default(cuid())
+  code                      String       @unique
+  name                      String
+  isPublic                  Boolean      @default(false)
+  status                    String       @default("LOBBY") // LOBBY | LIVE | PAUSED | COMPLETED | CLOSED
+  format                    String // MEGA | MINI
+  hostSessionId             String
+  hostParticipantId         String?
+  ruleProfileId             String
+  franchiseIdsJson          String // ordered franchise ids available in this room
+  poolJson                  String? // player ids frozen when the auction starts
+  poolSize                  Int
+  phase                     String? // runtime phase persisted for crash recovery
+  currentLotId              String?
+  currentDeadline           DateTime?
+  nominationTurnFranchiseId String?
+  activeSetId               String?
+  completedSetIdsJson       String?
+  createdAt                 DateTime     @default(now())
+  startedAt                 DateTime?
+  completedAt               DateTime?
+  closedAt                  DateTime?
+  ruleProfile               RuleProfile  @relation(fields: [ruleProfileId], references: [id])
+  participants              Participant[]
+  lots                      AuctionLot[]
+  squadEntries              SquadEntry[]
+  retentions                RoomRetention[]
+  events                    RoomEvent[]
+  chatMessages              ChatMessage[]
+  reports                   Report[]
+
+  @@index([status, isPublic])
+  @@index([createdAt])
+}
+
+model Participant {
+  id          String   @id @default(cuid())
+  roomId      String
+  sessionId   String
+  userId      String?
+  displayName String
+  role        String // HOST | PLAYER | SPECTATOR
+  franchiseId String?
+  isActive    Boolean  @default(true)
+  joinedAt    DateTime @default(now())
+  lastSeenAt  DateTime @default(now())
+  room        Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@unique([roomId, sessionId])
+  @@unique([roomId, franchiseId])
+  @@index([sessionId])
+}
+
+model AuctionLot {
+  id                     String    @id @default(cuid())
+  roomId                 String
+  playerId               String
+  seq                    Int
+  status                 String    @default("LIVE") // LIVE | SOLD | UNSOLD
+  nominatedByParticipant String?
+  soldToFranchiseId      String?
+  soldPrice              Int?
+  nominatedAt            DateTime?
+  deadlineAt             DateTime?
+  settledAt              DateTime?
+  playerSetId            String?
+  room                   Room      @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  bids                   Bid[]
+
+  @@unique([roomId, seq])
+  @@index([roomId, status])
+}
+
+model Bid {
+  id             String     @id @default(cuid())
+  lotId          String
+  participantId  String
+  franchiseId    String
+  amount         Int
+  idempotencyKey String
+  createdAt      DateTime   @default(now())
+  lot            AuctionLot @relation(fields: [lotId], references: [id], onDelete: Cascade)
+
+  @@unique([idempotencyKey])
+  @@unique([lotId, amount])
+  @@index([lotId, createdAt])
+}
+
+model SquadEntry {
+  id              String   @id @default(cuid())
+  roomId          String
+  franchiseId     String
+  playerId        String
+  lotId           String?
+  price           Int
+  acquisitionType String   @default("AUCTION") // AUCTION | RETAINED
+  createdAt       DateTime @default(now())
+  room            Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@unique([roomId, playerId])
+  @@index([roomId, franchiseId])
+}
+
+model RoomRetention {
+  id             String   @id @default(cuid())
+  roomId         String
+  franchiseId    String
+  playerId       String
+  retentionOrder Int
+  price          Int // in lakh
+  isUncapped     Boolean  @default(false)
+  isFinalized    Boolean  @default(false)
+  season         Int      @default(2025)
+  provenance     String   @default("CUSTOM") // OFFICIAL_PRESET | CUSTOM | HOST_CONFIGURED
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  room           Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@unique([roomId, playerId])
+  @@unique([roomId, franchiseId, retentionOrder])
+  @@index([roomId, franchiseId])
+}
+
+model RoomEvent {
+  id          String   @id @default(cuid())
+  roomId      String
+  type        String
+  payloadJson String
+  createdAt   DateTime @default(now())
+  room        Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@index([roomId, createdAt])
+}
+
+model ChatMessage {
+  id              String   @id @default(cuid())
+  roomId          String
+  participantId   String
+  participantName String
+  participantRole String
+  franchiseId     String?
+  text            String
+  createdAt       DateTime @default(now())
+  room            Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@index([roomId, createdAt])
+}
+
+model Report {
+  id               String   @id @default(cuid())
+  roomId           String
+  reporterSessionId String
+  reason           String
+  status           String   @default("OPEN") // OPEN | RESOLVED | DISMISSED
+  createdAt        DateTime @default(now())
+  room             Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+}

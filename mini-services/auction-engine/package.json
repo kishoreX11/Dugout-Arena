@@ -1,0 +1,9 @@
+{
+  "name": "paddleup-auction-engine",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Dugout Arena authoritative real-time auction engine (Socket.IO)",
+  "scripts": {
+    "dev": "tsx watch index.ts"
+  }
+}
