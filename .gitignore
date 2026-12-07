@@ -76,3 +76,4 @@ venv/
 
 # Skills directory
 /skills/
+.neon

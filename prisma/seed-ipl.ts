@@ -105,127 +105,128 @@ export async function seedIplDatabase() {
   }
   console.log(`✅ Upserted ${setMap.size} player sets.`)
 
-  // 2. Seed Players, PlayerSeasons, and FranchiseHistories
-  let importedCount = 0
-  let updatedCount = 0
+  // 2. Bulk-seed Players (createMany for new, batched updates for existing)
+  const existingPlayers = await db.player.findMany({ select: { id: true, key: true } })
+  const existingKeys = new Set(existingPlayers.map((p) => p.key))
+
+  const toCreate: Array<{
+    key: string
+    name: string
+    shortName: string | null
+    role: string
+    secondaryRole: string | null
+    nationality: string
+    isOverseas: boolean
+    isCapped: boolean
+    battingStyle: string
+    bowlingStyle: string
+    basePrice: number
+    rating: number
+    isMarquee: boolean
+    isAuctionEligible: boolean
+    applicableModesJson: string
+    playerSetId: string | null
+    debutSeason: number
+    lastSeason: number
+    statsJson: string
+  }> = []
+  const toUpdate: Array<{ key: string; data: (typeof toCreate)[number] }> = []
 
   for (const p of data.players) {
-    const setId = setMap.get(p.setKey) ?? null
-    const statsJson = JSON.stringify(p.stats)
-    const modesJson = JSON.stringify(p.applicableModes)
-
-    const existing = await db.player.findUnique({ where: { key: p.key } })
-
-    let playerRecord
-    if (!existing) {
-      playerRecord = await db.player.create({
-        data: {
-          key: p.key,
-          name: p.name,
-          shortName: p.shortName,
-          role: p.role,
-          secondaryRole: p.secondaryRole,
-          nationality: p.nationality,
-          isOverseas: p.isOverseas,
-          isCapped: p.isCapped,
-          battingStyle: p.battingStyle,
-          bowlingStyle: p.bowlingStyle,
-          basePrice: p.basePrice,
-          rating: p.rating,
-          isMarquee: p.isMarquee,
-          isAuctionEligible: p.isAuctionEligible,
-          applicableModesJson: modesJson,
-          playerSetId: setId,
-          debutSeason: p.debutSeason,
-          lastSeason: p.lastSeason,
-          statsJson: statsJson,
-        },
-      })
-      importedCount++
-    } else {
-      playerRecord = await db.player.update({
-        where: { key: p.key },
-        data: {
-          name: p.name,
-          shortName: p.shortName,
-          role: p.role,
-          secondaryRole: p.secondaryRole,
-          nationality: p.nationality,
-          isOverseas: p.isOverseas,
-          isCapped: p.isCapped,
-          battingStyle: p.battingStyle,
-          bowlingStyle: p.bowlingStyle,
-          basePrice: p.basePrice,
-          rating: p.rating,
-          isMarquee: p.isMarquee,
-          isAuctionEligible: p.isAuctionEligible,
-          applicableModesJson: modesJson,
-          playerSetId: setId,
-          debutSeason: p.debutSeason,
-          lastSeason: p.lastSeason,
-          statsJson: statsJson,
-        },
-      })
-      updatedCount++
+    const row = {
+      key: p.key,
+      name: p.name,
+      shortName: p.shortName ?? null,
+      role: p.role,
+      secondaryRole: p.secondaryRole ?? null,
+      nationality: p.nationality,
+      isOverseas: p.isOverseas,
+      isCapped: p.isCapped,
+      battingStyle: p.battingStyle,
+      bowlingStyle: p.bowlingStyle,
+      basePrice: p.basePrice,
+      rating: p.rating,
+      isMarquee: p.isMarquee,
+      isAuctionEligible: p.isAuctionEligible,
+      applicableModesJson: JSON.stringify(p.applicableModes),
+      playerSetId: setMap.get(p.setKey) ?? null,
+      debutSeason: p.debutSeason,
+      lastSeason: p.lastSeason,
+      statsJson: JSON.stringify(p.stats),
     }
+    if (existingKeys.has(p.key)) toUpdate.push({ key: p.key, data: row })
+    else toCreate.push(row)
+  }
 
-    // 3. Upsert PlayerSeasons
-    for (const s of p.seasons) {
-      await db.playerSeason.upsert({
-        where: {
-          playerId_season_franchiseKey: {
-            playerId: playerRecord.id,
-            season: s.season,
-            franchiseKey: s.franchise,
-          },
-        },
-        create: {
-          playerId: playerRecord.id,
-          season: s.season,
-          franchiseKey: s.franchise,
-          matches: s.matches,
-          runs: s.runs,
-          wickets: s.wickets,
-          battingAverage: s.battingAverage ?? null,
-          strikeRate: s.strikeRate ?? null,
-          economy: s.economy ?? null,
-          bowlingAverage: s.bowlingAverage ?? null,
-        },
-        update: {
-          matches: s.matches,
-          runs: s.runs,
-          wickets: s.wickets,
-          battingAverage: s.battingAverage ?? null,
-          strikeRate: s.strikeRate ?? null,
-          economy: s.economy ?? null,
-          bowlingAverage: s.bowlingAverage ?? null,
-        },
+  if (toCreate.length > 0) {
+    await db.player.createMany({ data: toCreate, skipDuplicates: true })
+  }
+  for (let i = 0; i < toUpdate.length; i += 20) {
+    const batch = toUpdate.slice(i, i + 20)
+    await Promise.all(
+      batch.map(({ key, data: row }) => db.player.update({ where: { key }, data: row }))
+    )
+  }
+  console.log(`✅ Players synced: ${toCreate.length} created, ${toUpdate.length} updated.`)
+
+  // Map player key -> id
+  const allPlayers = await db.player.findMany({ select: { id: true, key: true } })
+  const playerIdByKey = new Map(allPlayers.map((p) => [p.key, p.id]))
+
+  // 3. Batch-insert PlayerSeasons & PlayerFranchiseHistories
+  const seasonRows: Array<{
+    playerId: string
+    season: number
+    franchiseKey: string
+    matches: number
+    runs: number
+    wickets: number
+    battingAverage: number | null
+    strikeRate: number | null
+    economy: number | null
+    bowlingAverage: number | null
+  }> = []
+  const historyRows: Array<{
+    playerId: string
+    franchiseKey: string
+    seasonsJson: string
+  }> = []
+
+  for (const p of data.players) {
+    const playerId = playerIdByKey.get(p.key)
+    if (!playerId) continue
+    for (const s of p.seasons ?? []) {
+      seasonRows.push({
+        playerId,
+        season: s.season,
+        franchiseKey: s.franchise,
+        matches: s.matches,
+        runs: s.runs,
+        wickets: s.wickets,
+        battingAverage: s.battingAverage ?? null,
+        strikeRate: s.strikeRate ?? null,
+        economy: s.economy ?? null,
+        bowlingAverage: s.bowlingAverage ?? null,
       })
     }
-
-    // 4. Upsert FranchiseHistories
-    for (const fh of p.franchiseHistories) {
-      await db.playerFranchiseHistory.upsert({
-        where: {
-          playerId_franchiseKey: {
-            playerId: playerRecord.id,
-            franchiseKey: fh.franchiseKey,
-          },
-        },
-        create: {
-          playerId: playerRecord.id,
-          franchiseKey: fh.franchiseKey,
-          seasonsJson: JSON.stringify(fh.seasons),
-        },
-        update: {
-          seasonsJson: JSON.stringify(fh.seasons),
-        },
+    for (const fh of p.franchiseHistories ?? []) {
+      historyRows.push({
+        playerId,
+        franchiseKey: fh.franchiseKey,
+        seasonsJson: JSON.stringify(fh.seasons),
       })
     }
   }
 
+  for (let i = 0; i < seasonRows.length; i += 500) {
+    await db.playerSeason.createMany({ data: seasonRows.slice(i, i + 500), skipDuplicates: true })
+  }
+  for (let i = 0; i < historyRows.length; i += 500) {
+    await db.playerFranchiseHistory.createMany({ data: historyRows.slice(i, i + 500), skipDuplicates: true })
+  }
+
   const finalCount = await db.player.count()
-  console.log(`🎉 [IPL Seeder] Finished: ${importedCount} created, ${updatedCount} updated.`)
+  console.log(`🎉 [IPL Seeder] Finished: ${toCreate.length} created, ${toUpdate.length} updated, ${seasonRows.length} seasons, ${historyRows.length} franchise histories.`)
   console.log(`📊 Total players currently in database: ${finalCount}`)
 }
 
