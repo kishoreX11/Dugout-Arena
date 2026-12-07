@@ -64,10 +64,12 @@ export function useRoomSocket(code: string) {
       }
       if (disposed) return
 
+      const envEngineUrl = process.env.NEXT_PUBLIC_ENGINE_URL?.trim().replace(/\/+$/, '')
       const socketEndpoint =
-        typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+        envEngineUrl ||
+        (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
           ? `${window.location.protocol}//${window.location.hostname}:3003`
-          : '/?XTransformPort=3003'
+          : '/?XTransformPort=3003')
 
       sock = io(socketEndpoint, {
         auth: { ticket },

@@ -7,11 +7,12 @@ const globalForPrisma = globalThis as unknown as {
 export const db =
   globalForPrisma.prisma ??
   new PrismaClient({
-    log: ['warn', 'error'],
+    log: process.env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error'],
   })
 
-// WAL mode keeps concurrent readers happy while the auction engine writes.
-// (PRAGMA returns a result row on SQLite — must use queryRaw, not executeRaw.)
-db.$queryRawUnsafe('PRAGMA journal_mode=WAL;').catch(() => {})
+// WAL mode only applies to local SQLite file URLs (no-op on PostgreSQL).
+if (process.env.DATABASE_URL?.startsWith('file:')) {
+  db.$queryRawUnsafe('PRAGMA journal_mode=WAL;').catch(() => {})
+}
 
 if (process.env.NODE_ENV !== 'production') globalForPrisma.prisma = db

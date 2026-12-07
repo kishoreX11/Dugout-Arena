@@ -1,13 +1,13 @@
-// Dugout Arena — Cricket Auction Platform database schema (SQLite)
+// Dugout Arena — Cricket Auction Platform database schema (PostgreSQL)
 // All money values are INTEGER lakh (₹1 L). 100 lakh = 1 crore.
-// Enums are stored as plain strings (SQLite) and validated via shared zod schemas.
+// Enums are stored as plain strings and validated via shared zod schemas.
 
 generator client {
   provider = "prisma-client-js"
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 

@@ -23,7 +23,7 @@ export const dynamic = 'force-dynamic'
 /**
  * Generate a cryptographically secure 6-character room code from the unambiguous alphabet.
  */
-export function randomRoomCode(): string {
+function randomRoomCode(): string {
   let code = ''
   for (let i = 0; i < ROOM_CODE_LENGTH; i++) {
     code += ROOM_CODE_ALPHABET[randomInt(0, ROOM_CODE_ALPHABET.length)]
@@ -256,12 +256,12 @@ export async function GET(req: NextRequest) {
         status: { not: 'CLOSED' },
         ...(status ? { status } : {}),
         ...(format ? { format } : {}),
-        // SQLite LIKE is case-insensitive for ASCII names.
+        // PostgreSQL requires explicit case-insensitive mode.
         ...(search
           ? {
               OR: [
-                { name: { contains: search } },
-                { code: { contains: search.toUpperCase() } },
+                { name: { contains: search, mode: 'insensitive' } },
+                { code: { contains: search.toUpperCase(), mode: 'insensitive' } },
               ],
             }
           : {}),

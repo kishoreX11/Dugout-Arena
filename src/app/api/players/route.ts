@@ -35,7 +35,7 @@ export async function GET(req: NextRequest) {
       ...(marquee === null ? {} : { isMarquee: marquee }),
       ...(eligible === null ? {} : { isAuctionEligible: eligible }),
       ...(setKey ? { set: { key: setKey } } : {}),
-      ...(search ? { name: { contains: search } } : {}),
+      ...(search ? { name: { contains: search, mode: 'insensitive' } } : {}),
     },
     include: {
       set: true,

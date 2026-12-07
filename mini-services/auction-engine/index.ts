@@ -28,7 +28,10 @@ import { registerHandlers } from './handlers'
 import { ensureRuntime } from './runtime'
 import { runtimes, unloadRuntime } from './state'
 
-const PORT = 3003
+const PORT = Number(process.env.PORT) || 3003
+const CORS_ORIGIN = process.env.CORS_ORIGIN
+  ? process.env.CORS_ORIGIN.split(',').map((s) => s.trim()).filter(Boolean)
+  : true
 
 interface EngineGlobal {
   __puEngineTeardown?: () => void
@@ -57,7 +60,7 @@ if (!httpServer || !g.__puEngineIO) {
   // plain http request on this port — there is intentionally no REST surface.
   io = new Server(httpServer, {
     path: '/',
-    cors: { origin: true, methods: ['GET', 'POST'] },
+    cors: { origin: CORS_ORIGIN, methods: ['GET', 'POST'] },
     pingTimeout: 60000,
     pingInterval: 25000,
     maxHttpBufferSize: 1e6,
@@ -136,12 +139,14 @@ io.on('connection', (socket: PuSocket) => {
 
 // ── boot: WAL + crash recovery (runs on every hot reload) ────────────────────
 async function boot(): Promise<void> {
-  try {
-    // $queryRaw (not execute) — PRAGMA returns a result row on SQLite.
-    await db.$queryRawUnsafe('PRAGMA journal_mode=WAL;')
-    console.log('[engine] SQLite WAL mode enabled')
-  } catch (e) {
-    console.error('[engine] WAL pragma failed (continuing):', e instanceof Error ? e.message : e)
+  if (process.env.DATABASE_URL?.startsWith('file:')) {
+    try {
+      // $queryRaw (not execute) — PRAGMA returns a result row on SQLite.
+      await db.$queryRawUnsafe('PRAGMA journal_mode=WAL;')
+      console.log('[engine] SQLite WAL mode enabled')
+    } catch (e) {
+      console.error('[engine] WAL pragma failed (continuing):', e instanceof Error ? e.message : e)
+    }
   }
   try {
     const liveRooms = await db.room.findMany({

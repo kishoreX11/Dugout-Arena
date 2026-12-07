@@ -4,6 +4,7 @@
   "private": true,
   "description": "Dugout Arena authoritative real-time auction engine (Socket.IO)",
   "scripts": {
-    "dev": "tsx watch index.ts"
+    "dev": "tsx watch index.ts",
+    "start": "tsx index.ts"
   }
 }
