@@ -1,130 +1,238 @@
+
+<!-- ====================================================== -->
+<!--                  DUGOUT ARENA README                   -->
+<!-- ====================================================== -->
+
+<div align="center">
+
+<img src="public/dugout-arena-banner.png" width="100%" alt="Dugout Arena Banner"/>
+
+<br/>
+
 # 🏏 DUGOUT ARENA
-
-\<div align="center">
-
-
 
 ### THE CRICKET AUCTION ARENA
 
-
-\
-
-
-\<img src="[https://readme-typing-svg.demolab.com?font=Space+Grotesk&weight=600&size=22&duration=3000&pause=1000&color=C8FF00&center=true&vCenter=true&width=650&lines=Build+your+dynasty+under+the+hammer.;Create.+Bid.+Compete.;Your+franchise.+Your+strategy.+Your+arena](https://readme-typing-svg.demolab.com?font=Space+Grotesk\&weight=600\&size=22\&duration=3000\&pause=1000\&color=C8FF00\&center=true\&vCenter=true\&width=650\&lines=Build+your+dynasty+under+the+hammer.;Create.+Bid.+Compete.;Your+franchise.+Your+strategy.+Your+arena)." alt="Animated Dugout Arena tagline"/>
+<img src="https://readme-typing-svg.demolab.com?font=Space+Grotesk&weight=600&size=23&duration=3000&pause=1000&color=C8FF00&center=true&vCenter=true&width=700&lines=Build+your+dynasty+under+the+hammer.;Create.+Bid.+Compete.;Your+franchise.+Your+strategy.+Your+arena." alt="Typing SVG"/>
 
 **A modern multiplayer cricket auction simulation platform.**
 
 Create auction rooms, manage franchises, compete in real-time bidding and build your dream cricket squad.
 
-[🌐 Live Demo](YOUR_LIVE_DEMO_URL) · [📖 Documentation](YOUR_DOCUMENTATION_URL) · [🐛 Report Bug](../../issues)
+<br/>
 
-\</div>
+<a href="YOUR_LIVE_DEMO_URL">
+<img src="https://img.shields.io/badge/🌐_LIVE_DEMO-C8FF00?style=for-the-badge&labelColor=111111" />
+</a>
+<a href="YOUR_GITHUB_REPOSITORY_URL">
+<img src="https://img.shields.io/badge/GITHUB-181717?style=for-the-badge&logo=github&logoColor=white" />
+</a>
+<a href="YOUR_GITHUB_REPOSITORY_URL/issues">
+<img src="https://img.shields.io/badge/REPORT_A_BUG-8B5CF6?style=for-the-badge&logo=github&logoColor=white" />
+</a>
+
+<br/><br/>
+
+![Open Source](https://img.shields.io/badge/Open%20Source-Community%20Driven-8B5CF6?style=flat-square)
+![Next.js](https://img.shields.io/badge/Next.js-Framework-black?style=flat-square&logo=next.js)
+![TypeScript](https://img.shields.io/badge/TypeScript-Enabled-3178C6?style=flat-square&logo=typescript)
+![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)
+
+</div>
 
 ---
 
-## ⚡ About the Project
+## ⚡ About Dugout Arena
 
-**Dugout Arena** brings the excitement of a professional cricket franchise auction into an interactive multiplayer experience.
+**Dugout Arena** brings the excitement of professional cricket franchise auctions into an interactive multiplayer experience.
 
-Create your own auction room, invite friends, choose your franchise, manage your purse and compete to build the ultimate squad.
+Create your own auction room, invite friends, select your franchise, manage your purse and compete to build the ultimate cricket squad.
 
 Every bid matters. Every decision counts. Only one franchise can dominate the auction.
 
+> Build your dynasty. Own the auction. Rule the arena.
+
+---
+
 ## ✨ Key Features
 
-\<table>
-\<tr>
-\<td width="50%">
+<table>
+<tr>
+<td width="50%">
 
 ### ⚡ Real-Time Auctions
 
-Live multiplayer bidding with server-verified auction actions and synchronized updates.
+Live multiplayer bidding with server-verified actions and synchronized updates.
 
-\</td>
-\<td width="50%">
+</td>
+<td width="50%">
 
 ### 🏟️ Multiplayer Rooms
 
 Create private or public auction rooms and compete with friends.
 
-\</td>
-\</tr>
-\<tr>
-\<td>
+</td>
+</tr>
+<tr>
+<td width="50%">
 
 ### 🏆 Multiple Auction Formats
 
 Experience Mega and Mini auction formats with configurable rules.
 
-\</td>
-\<td>
+</td>
+<td width="50%">
 
 ### 👥 Franchise Management
 
 Manage squads, player acquisitions, overseas limits and team composition.
 
-\</td>
-\</tr>
-\<tr>
-\<td>
+</td>
+</tr>
+<tr>
+<td width="50%">
 
-### 💰 Smart Purse Management
+### 💰 Purse Management
 
-Track your franchise budget, spending and remaining purse.
+Track franchise budgets, spending and remaining purse.
 
-\</td>
-\<td>
+</td>
+<td width="50%">
 
 ### 🎯 Automatic Player Selection
 
-Experience randomized player selection within sequential auction sets.
+Randomized player selection within sequential auction sets.
 
-\</td> \</tr> \<tr> \<td>
+</td>
+</tr>
+<tr>
+<td width="50%">
 
-### 📊 Auction Results
+### 📊 Auction Analytics
 
 Explore completed auctions, player outcomes and franchise statistics.
 
-\</td>
-\<td>
+</td>
+<td width="50%">
 
 ### 🎬 Auction History
 
-Revisit auction events and review bidding activity where replay is supported.
+Review historical auction events and bidding activity where supported.
 
-\</td>
-\</tr>
-\</table>
+</td>
+</tr>
+</table>
 
-## 🖥️ Preview
+---
 
-\<div align="center">
+## 🎮 How It Works
 
-\<!-- Replace these placeholders with actual application screenshots -->
+<div align="center">
 
-| Homepage | Live Auction |
-| :------: | :----------: |
-|          |              |
+| 01 | 02 | 03 |
+|:---:|:---:|:---:|
+| 🏟️ | 👥 | 🔨 |
+| **Create a Room** | **Choose a Franchise** | **Start Bidding** |
+| Set up your auction | Join your team | Build your dream squad |
 
-| Player Catalogue | Auction Results |
-| :--------------: | :-------------: |
-|                  |                 |
+</div>
 
-\</div>
+1. Create an auction room.
+2. Share the room code with friends.
+3. Choose an available franchise.
+4. Participate in automatic player selection.
+5. Compete through live bidding.
+6. Manage your purse and squad.
+7. Complete the auction and explore results.
+
+---
+
+## 🖥️ Application Preview
+
+<div align="center">
+
+### Homepage
+
+<img src="public/screenshots/homepage.png" width="100%" alt="Dugout Arena Homepage"/>
+
+<br/><br/>
+
+### Live Auction
+
+<img src="public/screenshots/auction-room.png" width="100%" alt="Live Auction Interface"/>
+
+<br/><br/>
+
+### Player Catalogue
+
+<img src="public/screenshots/player-catalogue.png" width="100%" alt="Player Catalogue"/>
+
+<br/><br/>
+
+### Auction Results
+
+<img src="public/screenshots/results.png" width="100%" alt="Auction Results"/>
+
+</div>
+
+---
 
 ## 🛠️ Technology Stack
 
-\<div align="center">
+<div align="center">
 
+### Frontend
 
+<img src="https://skillicons.dev/icons?i=nextjs,typescript,tailwind,react" />
 
+### Backend & Real-Time
 
+<img src="https://skillicons.dev/icons?i=nodejs,express,socketio" />
 
+### Database & ORM
 
-\
+<img src="https://skillicons.dev/icons?i=sqlite,prisma" />
 
+### Development Tools
 
-\</div>
+<img src="https://skillicons.dev/icons?i=git,github,vscode" />
+
+</div>
+
+---
+
+## 🏗️ Project Architecture
+
+The application is organized into frontend, auction engine, shared logic and database layers.
+
+```text
+Dugout-Arena/
+│
+├── src/
+│   ├── app/
+│   ├── components/
+│   ├── lib/
+│   └── ...
+│
+├── mini-services/
+│   └── auction-engine/
+│
+├── prisma/
+│   └── schema.prisma
+│
+├── public/
+│   ├── screenshots/
+│   └── ...
+│
+├── package.json
+├── package-lock.json
+├── tsconfig.json
+└── README.md
+```
+
+*Adjust this tree to match the actual repository structure.*
+
+---
 
 ## 🚀 Getting Started
 
@@ -156,9 +264,9 @@ npm install
 
 ### 4. Configure environment variables
 
-Create the required environment files using the project's environment configuration or `.env.example`.
+Create the required environment files using the project's `.env.example` or existing configuration documentation.
 
-Do not commit private API keys, tokens or database credentials.
+Never commit private API keys, passwords, tokens or database credentials.
 
 ### 5. Start the application
 
@@ -166,98 +274,88 @@ Do not commit private API keys, tokens or database credentials.
 npm run dev
 ```
 
-Open:
+Open your browser:
 
 ```text
 http://localhost:3000
 ```
 
-**Note:** The auction engine may require a separate startup command. Follow the actual scripts and configuration in the repository.
+**Note:** The auction engine may require a separate startup command. Check the actual scripts in the repository before starting it.
 
-## 📁 Project Architecture
+---
 
-Dugout Arena is organized around its frontend, auction services, shared logic and database layer.
+## 📌 Roadmap
 
-```text
-Dugout-Arena/
-│
-├── src/
-│   ├── app/
-│   ├── components/
-│   ├── lib/
-│   └── ...
-│
-├── prisma/
-│   └── schema.prisma
-│
-├── public/
-│
-├── mini-services/
-│   └── auction-engine/
-│
-├── package.json
-├── tsconfig.json
-└── README.md
-```
+- [x] Initial application and branding.
+- [x] Mega and Mini auction concepts.
+- [x] Multiplayer auction architecture.
+- [ ] Expanded historical IPL player database.
+- [ ] Enhanced auction analytics.
+- [ ] Improved auction replay experience.
+- [ ] Additional auction configurations.
+- [ ] Further multiplayer enhancements.
+- [ ] Performance and accessibility improvements.
 
-*Directory names should be updated to match the actual repository structure.*
-
-## 🎮 How It Works
-
-1. **Create an Auction** — Set up your auction room.
-2. **Invite Players** — Share your room code with friends.
-3. **Choose Your Franchise** — Claim an available team.
-4. **Build Your Squad** — Compete for players through live bidding.
-5. **Manage Your Budget** — Make strategic purchasing decisions.
-6. **Complete the Auction** — Review your final squad and results.
-
-## 🏆 The Experience
-
-**CREATE. COMPETE. CONQUER.**
-
-Every auction is a new opportunity to build a championship-worthy franchise.
+---
 
 ## 🤝 Contributing
 
 Contributions, ideas and feedback are welcome!
 
-1. Fork the repository.
-2. Create a feature branch.
+1. Fork this repository.
+2. Create a new feature branch.
 3. Make your changes.
 4. Test your implementation.
 5. Submit a pull request.
 
 ```bash
 git checkout -b feature/your-feature
+
+git add .
+
 git commit -m "feat: add your feature"
+
 git push origin feature/your-feature
 ```
 
-## 📌 Roadmap
+---
 
-- [ ] Expanded historical IPL player database.
-- [ ] Enhanced auction analytics.
-- [ ] Improved auction replay experience.
-- [ ] More customizable auction configurations.
-- [ ] Additional multiplayer improvements.
-- [ ] Performance and accessibility enhancements.
+## 🌟 Support the Project
+
+If you like Dugout Arena:
+
+- ⭐ Star this repository.
+- 🍴 Fork the project.
+- 🐛 Report bugs.
+- 💡 Suggest new features.
+- 🤝 Contribute improvements.
+
+Every contribution helps the project grow!
+
+---
 
 ## ⚖️ Disclaimer
 
-Dugout Arena is an independent cricket auction simulation project created for entertainment and educational purposes. It is not affiliated with, endorsed by, or associated with the IPL, BCCI or any official cricket franchise.
+Dugout Arena is an independent cricket auction simulation project created for entertainment and educational purposes.
 
-## ❤️ Acknowledgements
+It is not affiliated with, endorsed by, or associated with the IPL, BCCI or any official cricket franchise.
 
-Built with passion for cricket, technology and competitive strategy.
+---
 
-\<div align="center">
+<div align="center">
 
-### DUGOUT ARENA
+## 🏏 DUGOUT ARENA
 
-**Build your dynasty under the hammer.**
+### BUILD YOUR DYNASTY UNDER THE HAMMER.
 
-⭐ If you like this project, consider giving it a star!
+**CREATE. COMPETE. CONQUER.**
+
+<br/>
 
 Made with ❤️ by **Kishore Kumar J**
 
-\</div>
+<br/>
+
+⭐ **If you enjoyed this project, give it a star!** ⭐
+
+</div>
