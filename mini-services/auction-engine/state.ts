@@ -21,7 +21,15 @@ import type {
   PlayerSetDTO,
   RuleProfileDTO,
   RuntimeDTO,
+  TeamStateDTO,
 } from '../../shared/types'
+
+export interface CachedParticipant {
+  id: string
+  role: string
+  franchiseId: string | null
+  isActive: boolean
+}
 
 export interface RoomRuntime {
   roomId: string
@@ -62,10 +70,24 @@ export interface RoomRuntime {
   activeSet: PlayerSetDTO | null
   playerSets: PlayerSetDTO[]
   completedSetIds: Set<string>
+  /** In-memory fast-path caches & background DB write queue for microsecond bids */
+  participantsBySession: Map<string, CachedParticipant>
+  teamStates: TeamStateDTO[] | null
+  seenBidKeys: Set<string>
+  persistQueue: Promise<void>
 }
 
 /** roomId → runtime */
 export const runtimes = new Map<string, RoomRuntime>()
+/** roomCode → roomId */
+export const codeToRoomId = new Map<string, string>()
+
+/** Serialize background DB writes on a room without blocking socket acks/broadcasts. */
+export function enqueuePersist(rt: RoomRuntime, label: string, fn: () => Promise<void>): void {
+  rt.persistQueue = rt.persistQueue.then(fn, fn).catch((err) => {
+    console.error(`[engine] background persist failed (${label}) room ${rt.code}:`, err)
+  })
+}
 
 export function runtimeDTO(rt: RoomRuntime): RuntimeDTO {
   const remainingInActiveSet = rt.activeSetId
@@ -125,5 +147,6 @@ export function armTimer(rt: RoomRuntime, ms: number, fire: (rt: RoomRuntime) =>
 /** Remove a runtime from memory (stops its timers). */
 export function unloadRuntime(rt: RoomRuntime): void {
   clearTimer(rt)
+  codeToRoomId.delete(rt.code)
   runtimes.delete(rt.roomId)
 }

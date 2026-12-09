@@ -30,53 +30,66 @@ export async function applyPresetRetentions(roomId: string) {
   })
   const playerByKey = new Map(allPlayers.map((p) => [p.key, p]))
 
-  await db.$transaction(async (tx) => {
-    // Clean existing retentions and retained squads for this room
-    await tx.roomRetention.deleteMany({ where: { roomId: room.id } })
-    await tx.squadEntry.deleteMany({
-      where: { roomId: room.id, acquisitionType: 'RETAINED' },
-    })
+  const retentionRows: Array<{
+    roomId: string
+    franchiseId: string
+    playerId: string
+    retentionOrder: number
+    price: number
+    isUncapped: boolean
+    isFinalized: boolean
+    season: number
+    provenance: string
+  }> = []
+  const squadRows: Array<{
+    roomId: string
+    franchiseId: string
+    playerId: string
+    lotId: null
+    price: number
+    acquisitionType: string
+  }> = []
 
-    for (const f of franchises) {
-      const presetData = VERIFIED_IPL_2025_RETENTIONS[f.shortName]
-      if (!presetData) continue
+  for (const f of franchises) {
+    const presetData = VERIFIED_IPL_2025_RETENTIONS[f.shortName]
+    if (!presetData) continue
 
-      for (const ret of presetData.retentions) {
-        const player = playerByKey.get(ret.playerKey)
-        if (!player) {
-          console.warn(`[Retention] Player key '${ret.playerKey}' not found in master database`)
-          continue
-        }
-
-        // 1. Create RoomRetention record
-        await tx.roomRetention.create({
-          data: {
-            roomId: room.id,
-            franchiseId: f.id,
-            playerId: player.id,
-            retentionOrder: ret.order,
-            price: ret.price,
-            isUncapped: ret.isUncapped,
-            isFinalized: true,
-            season: 2025,
-            provenance: 'OFFICIAL_PRESET',
-          },
-        })
-
-        // 2. Create SquadEntry record with acquisitionType 'RETAINED'
-        await tx.squadEntry.create({
-          data: {
-            roomId: room.id,
-            franchiseId: f.id,
-            playerId: player.id,
-            lotId: null,
-            price: ret.price,
-            acquisitionType: 'RETAINED',
-          },
-        })
+    for (const ret of presetData.retentions) {
+      const player = playerByKey.get(ret.playerKey)
+      if (!player) {
+        console.warn(`[Retention] Player key '${ret.playerKey}' not found in master database`)
+        continue
       }
+      retentionRows.push({
+        roomId: room.id,
+        franchiseId: f.id,
+        playerId: player.id,
+        retentionOrder: ret.order,
+        price: ret.price,
+        isUncapped: ret.isUncapped,
+        isFinalized: true,
+        season: 2025,
+        provenance: 'OFFICIAL_PRESET',
+      })
+      squadRows.push({
+        roomId: room.id,
+        franchiseId: f.id,
+        playerId: player.id,
+        lotId: null,
+        price: ret.price,
+        acquisitionType: 'RETAINED',
+      })
     }
-  })
+  }
+
+  await db.$transaction([
+    db.roomRetention.deleteMany({ where: { roomId: room.id } }),
+    db.squadEntry.deleteMany({
+      where: { roomId: room.id, acquisitionType: 'RETAINED' },
+    }),
+    ...(retentionRows.length > 0 ? [db.roomRetention.createMany({ data: retentionRows })] : []),
+    ...(squadRows.length > 0 ? [db.squadEntry.createMany({ data: squadRows })] : []),
+  ])
 }
 
 /**
@@ -167,41 +180,41 @@ export async function setFranchiseRetentions(
     throw new Error(validation.errors.join('; '))
   }
 
-  await db.$transaction(async (tx) => {
-    await tx.roomRetention.deleteMany({
+  await db.$transaction([
+    db.roomRetention.deleteMany({
       where: { roomId: room.id, franchiseId },
-    })
-    await tx.squadEntry.deleteMany({
+    }),
+    db.squadEntry.deleteMany({
       where: { roomId: room.id, franchiseId, acquisitionType: 'RETAINED' },
-    })
-
-    for (const r of preparedRetentions) {
-      await tx.roomRetention.create({
-        data: {
-          roomId: room.id,
-          franchiseId,
-          playerId: r.playerId,
-          retentionOrder: r.order,
-          price: r.price,
-          isUncapped: r.isUncapped,
-          isFinalized: false,
-          season: 2025,
-          provenance: 'CUSTOM',
-        },
-      })
-
-      await tx.squadEntry.create({
-        data: {
-          roomId: room.id,
-          franchiseId,
-          playerId: r.playerId,
-          lotId: null,
-          price: r.price,
-          acquisitionType: 'RETAINED',
-        },
-      })
-    }
-  })
+    }),
+    ...(preparedRetentions.length > 0
+      ? [
+          db.roomRetention.createMany({
+            data: preparedRetentions.map((r) => ({
+              roomId: room.id,
+              franchiseId,
+              playerId: r.playerId,
+              retentionOrder: r.order,
+              price: r.price,
+              isUncapped: r.isUncapped,
+              isFinalized: false,
+              season: 2025,
+              provenance: 'CUSTOM',
+            })),
+          }),
+          db.squadEntry.createMany({
+            data: preparedRetentions.map((r) => ({
+              roomId: room.id,
+              franchiseId,
+              playerId: r.playerId,
+              lotId: null,
+              price: r.price,
+              acquisitionType: 'RETAINED',
+            })),
+          }),
+        ]
+      : []),
+  ])
 }
 
 /**

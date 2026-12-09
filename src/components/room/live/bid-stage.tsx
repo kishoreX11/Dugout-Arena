@@ -124,6 +124,18 @@ export function BidStage({
   }, [runtime.phase, player, nextBid, currentBid, snapshot.teams, remainingPlayers, rule, franchiseById])
 
   const [pendingAmount, setPendingAmount] = useState<number | null>(null)
+  const [showBidSpinner, setShowBidSpinner] = useState(false)
+  const pendingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    // As soon as the authoritative bid arrives over WebSocket, clear pending state immediately.
+    if (pendingAmount !== null && currentBid && currentBid.amount >= pendingAmount) {
+      if (pendingTimerRef.current) clearTimeout(pendingTimerRef.current)
+      pendingTimerRef.current = null
+      setPendingAmount(null)
+      setShowBidSpinner(false)
+    }
+  }, [currentBid, pendingAmount])
 
   // ── price-move pulse: when the legal bid jumps (an opponent raised), pop the
   // CTA so the eye lands on the new number. One-shot per change; respects
@@ -147,7 +159,13 @@ export function BidStage({
       if (!runtime.lot) return
       const key = (globalThis.crypto?.randomUUID?.() ?? `bid-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`)
       setPendingAmount(amount)
+      if (pendingTimerRef.current) clearTimeout(pendingTimerRef.current)
+      // Avoid flashing a loading spinner on instant bids; only show if network stalls >220ms.
+      pendingTimerRef.current = setTimeout(() => setShowBidSpinner(true), 220)
       const ack = await onBid(runtime.lot.id, amount, key)
+      if (pendingTimerRef.current) clearTimeout(pendingTimerRef.current)
+      pendingTimerRef.current = null
+      setShowBidSpinner(false)
       setPendingAmount(null)
       if (ack.ok && ack.accepted) {
         if (!ack.duplicate && soundOn) void import('@/lib/sounds').then((m) => m.sounds.bidAccepted())
@@ -415,7 +433,7 @@ export function BidStage({
                           className="h-14 w-full px-8 font-display text-lg font-bold font-condensed uppercase tracking-wider"
                           aria-label={`Bid ${formatPrice(nextBid ?? 0)}`}
                         >
-                          {pendingAmount === nextBid ? (
+                          {showBidSpinner && pendingAmount === nextBid ? (
                             <Loader2 className="size-5 animate-spin" />
                           ) : (
                             <Gavel className="size-5" />

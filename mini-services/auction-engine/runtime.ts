@@ -9,10 +9,12 @@
  * currentLotId, currentDeadline, nominationTurnFranchiseId) plus a RoomEvent,
  * so a crashed engine can reconstruct and continue (see ensureRuntime).
  */
+import { randomUUID } from 'crypto'
 import type { Participant, Player, PlayerSet, Room, RuleProfile } from '@prisma/client'
 import { db } from './db'
-import { toFranchiseDTO, toPlayerDTO, toPlayerSetDTO, toRuleProfileDTO } from './serialize'
-import { armTimer, clearTimer, runtimes, runtimeDTO, withRoomLock, type RoomRuntime } from './state'
+import { toRuleProfileDTO } from './serialize'
+import { getCachedFranchises, getCachedPlayerSets, getCachedPlayersMap } from './catalog-cache'
+import { armTimer, clearTimer, codeToRoomId, runtimes, runtimeDTO, withRoomLock, type CachedParticipant, type RoomRuntime } from './state'
 import { computeTeamStates } from './teams'
 import { broadcastRoomState } from './snapshot'
 import { emitToRoom } from './context'
@@ -276,10 +278,12 @@ export async function createLot(
   const lotCount = await db.auctionLot.count({ where: { roomId: rt.roomId } })
   const seq = lotCount + 1
   const deadlineAt = now + rt.rule.bidSeconds * 1000
+  const lotId = randomUUID()
 
-  const lot = await db.$transaction(async (tx) => {
-    const created = await tx.auctionLot.create({
+  const [lot] = await db.$transaction([
+    db.auctionLot.create({
       data: {
+        id: lotId,
         roomId: rt.roomId,
         playerId,
         seq,
@@ -289,24 +293,24 @@ export async function createLot(
         deadlineAt: new Date(deadlineAt),
         playerSetId: rt.activeSetId,
       },
-    })
-    await tx.room.update({
+    }),
+    db.room.update({
       where: { id: rt.roomId },
       data: {
         phase: 'BIDDING',
-        currentLotId: created.id,
+        currentLotId: lotId,
         currentDeadline: new Date(deadlineAt),
         activeSetId: rt.activeSetId,
         completedSetIdsJson: JSON.stringify([...rt.completedSetIds]),
         nominationTurnFranchiseId: null,
       },
-    })
-    await tx.roomEvent.create({
+    }),
+    db.roomEvent.create({
       data: {
         roomId: rt.roomId,
         type: ROOM_EVENTS.PLAYER_SELECTED,
         payloadJson: JSON.stringify({
-          lotId: created.id,
+          lotId,
           playerId,
           seq,
           setId: rt.activeSetId,
@@ -315,9 +319,8 @@ export async function createLot(
           auto,
         }),
       },
-    })
-    return created
-  })
+    }),
+  ])
 
   rt.remaining.delete(playerId)
   rt.phase = 'BIDDING'
@@ -331,6 +334,7 @@ export async function createLot(
   rt.nominationTurnFranchiseId = null
   rt.flashUntil = null
   rt.lotBids = []
+  rt.seenBidKeys.clear()
   armDeadline(rt)
   emitToRoom(rt.code, 'runtime:update', { runtime: runtimeDTO(rt), serverTime: Date.now(), remainingPlayerIds: [...rt.remaining] })
   await broadcastRoomState(rt.code)
@@ -344,6 +348,7 @@ export async function createLot(
 export async function settleCurrentLot(rt: RoomRuntime, mode: 'auto' | 'forceUnsold'): Promise<boolean> {
   if (rt.phase !== 'BIDDING' || !rt.lot || !rt.lotPlayer) return false
   clearTimer(rt)
+  await rt.persistQueue
 
   const now = Date.now()
   const bid = rt.currentBid
@@ -443,7 +448,7 @@ export async function settleCurrentLot(rt: RoomRuntime, mode: 'auto' | 'forceUns
       })
     }
     await tx.room.update({ where: { id: rt.roomId }, data: { phase: sold ? 'SOLD_FLASH' : 'UNSOLD_FLASH', currentDeadline: null } })
-  })
+  }, { maxWait: 15000, timeout: 25000 })
 
   const flashMs = sold ? SOLD_FLASH_MS : UNSOLD_FLASH_MS
   rt.phase = sold ? 'SOLD_FLASH' : 'UNSOLD_FLASH'
@@ -470,8 +475,10 @@ export async function settleCurrentLot(rt: RoomRuntime, mode: 'auto' | 'forceUns
       remainingPlayers: remainingPlayersOf(rt),
       started: true,
     })
+    rt.teamStates = teams
     emitToRoom(rt.code, 'lot:sold', { lot: rt.lot, teams, runtime: runtimeDTO(rt), serverTime: Date.now() })
   } else {
+    rt.teamStates = null
     emitToRoom(rt.code, 'lot:unsold', { lot: rt.lot, runtime: runtimeDTO(rt), serverTime: Date.now() })
   }
   armFlash(rt)
@@ -590,18 +597,23 @@ export async function completeAuction(rt: RoomRuntime): Promise<void> {
 async function buildRuntimeFromDb(room: Room & { ruleProfile: RuleProfile }): Promise<RoomRuntime> {
   const rule = toRuleProfileDTO(room.ruleProfile)
   const franchiseIds = parseIds(room.franchiseIdsJson)
-  const franchiseRows = franchiseIds.length ? await db.franchise.findMany({ where: { id: { in: franchiseIds } } }) : []
-  const franchiseById = new Map(franchiseRows.map((f) => [f.id, toFranchiseDTO(f)]))
-  const franchises = franchiseIds.map((id) => franchiseById.get(id)).filter((f): f is FranchiseDTO => !!f)
-
   const poolIds = parseIds(room.poolJson)
-  const poolRows = poolIds.length ? await db.player.findMany({ where: { id: { in: poolIds } } }) : []
-  const poolPlayers = new Map<string, PlayerDTO>(poolRows.map((p) => [p.id, toPlayerDTO(p)]))
 
-  const setRows = await db.playerSet.findMany({ orderBy: { order: 'asc' } })
-  const playerSets = setRows.map(toPlayerSetDTO)
+  const [franchises, poolPlayers, playerSets, lots, participantRows] = await Promise.all([
+    getCachedFranchises(franchiseIds),
+    getCachedPlayersMap(poolIds),
+    getCachedPlayerSets(),
+    db.auctionLot.findMany({ where: { roomId: room.id }, orderBy: { seq: 'asc' } }),
+    db.participant.findMany({
+      where: { roomId: room.id },
+      select: { id: true, sessionId: true, role: true, franchiseId: true, isActive: true },
+    }),
+  ])
 
-  const lots = await db.auctionLot.findMany({ where: { roomId: room.id }, orderBy: { seq: 'asc' } })
+  const participantsBySession = new Map<string, CachedParticipant>(
+    participantRows.map((p) => [p.sessionId, { id: p.id, role: p.role, franchiseId: p.franchiseId, isActive: p.isActive }]),
+  )
+
   const hammered = new Set(lots.map((l) => l.playerId))
   const remaining = new Set(poolIds.filter((id) => !hammered.has(id)))
 
@@ -680,6 +692,10 @@ async function buildRuntimeFromDb(room: Room & { ruleProfile: RuleProfile }): Pr
     activeSet,
     playerSets,
     completedSetIds,
+    participantsBySession,
+    teamStates: null,
+    seenBidKeys: new Set<string>(),
+    persistQueue: Promise.resolve(),
   }
 }
 
@@ -717,6 +733,7 @@ async function doEnsureRuntime(roomId: string): Promise<RoomRuntime | null> {
   if (room.status !== 'LIVE' && room.status !== 'PAUSED') return null
   const rt = await buildRuntimeFromDb(room)
   runtimes.set(rt.roomId, rt)
+  codeToRoomId.set(rt.code, rt.roomId)
   console.log(`[engine] runtime loaded for room ${rt.code} (status=${rt.status} phase=${rt.phase} remaining=${rt.remaining.size})`)
   await withRoomLock(rt, () => recover(rt, room))
   return rt

@@ -11,6 +11,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { io, type Socket } from 'socket.io-client'
+import { warmAuctionEngine } from '@/lib/warm-engine'
 import type {
   Ack,
   BidAck,
@@ -61,6 +62,7 @@ export function useRoomSocket(code: string) {
     }
 
     async function connect() {
+      warmAuctionEngine()
       let ticket = ''
       try {
         ticket = await fetchTicket()
@@ -147,6 +149,10 @@ export function useRoomSocket(code: string) {
         setSnapshot((prev) => (prev ? { ...prev, participants } : prev))
       })
 
+      sock.on('room:joined', ({ myParticipantId, myFranchiseId, participants }) => {
+        setSnapshot((prev) => (prev ? { ...prev, myParticipantId, myFranchiseId, participants } : prev))
+      })
+
       sock.on('room:presence', (p: PresenceDTO) => {
         setSnapshot((prev) => (prev ? { ...prev, presence: p } : prev))
       })
@@ -229,8 +235,12 @@ export function useRoomSocket(code: string) {
     }
 
     void connect()
+    const keepAlive = setInterval(() => {
+      warmAuctionEngine()
+    }, 4 * 60_000)
     return () => {
       disposed = true
+      clearInterval(keepAlive)
       sock?.removeAllListeners()
       sock?.disconnect()
       socketRef.current = null

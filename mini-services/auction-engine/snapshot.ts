@@ -6,11 +6,12 @@
  * (myParticipantId / myFranchiseId) so every viewer gets an accurate view
  * of their own seat while sharing all the heavy data.
  */
-import type { AuctionLot, ChatMessage, Franchise, Participant, Player, Room, RoomEvent, RuleProfile } from '@prisma/client'
+import type { AuctionLot, ChatMessage, Participant, Room, RoomEvent, RuleProfile } from '@prisma/client'
 import { db } from './db'
-import { toFranchiseDTO, toPlayerDTO, toPlayerSetDTO, toRuleProfileDTO } from './serialize'
+import { toPlayerSetDTO, toRuleProfileDTO } from './serialize'
+import { getCachedFranchises, getCachedPlayersMap } from './catalog-cache'
 import { runtimes, runtimeDTO } from './state'
-import { computeTeamStates } from './teams'
+import { teamStatesFromRows } from './teams'
 import { ctx, isParticipantReady } from './context'
 import { presenceOf } from './presence'
 import { nextBidAmount as computeNextBid } from '../../shared/rules'
@@ -65,19 +66,23 @@ interface SnapshotBundle {
   base: Omit<RoomSnapshotDTO, 'myParticipantId' | 'myFranchiseId'>
 }
 
-async function gather(roomId: string): Promise<SnapshotBundle | null> {
-  const room = await db.room.findUnique({ where: { id: roomId }, include: { ruleProfile: true } })
+async function gather(roomId: string, prefetchedRoom?: (Room & { ruleProfile: RuleProfile }) | null): Promise<SnapshotBundle | null> {
+  const room = prefetchedRoom ?? await db.room.findUnique({ where: { id: roomId }, include: { ruleProfile: true } })
   if (!room) return null
 
   const rule = toRuleProfileDTO(room.ruleProfile)
   const franchiseIds = parseIds(room.franchiseIdsJson)
   const poolIds = parseIds(room.poolJson)
 
-  const [franchiseRows, participants, lotRows, poolRows, chatRows, eventRows, retentionRows] = await Promise.all([
-    franchiseIds.length ? db.franchise.findMany({ where: { id: { in: franchiseIds } } }) : Promise.resolve<Franchise[]>([]),
+  const isLobby = room.status === 'LOBBY'
+  const skipRetentions = isLobby && rule.retentionPolicy === 'NONE'
+
+  const [franchises, poolPlayers, participants, lotRows, squadRows, chatRows, eventRows, retentionRows] = await Promise.all([
+    getCachedFranchises(franchiseIds),
+    getCachedPlayersMap(poolIds),
     db.participant.findMany({ where: { roomId: room.id }, orderBy: { joinedAt: 'asc' } }),
-    db.auctionLot.findMany({ where: { roomId: room.id }, orderBy: { seq: 'asc' } }),
-    poolIds.length ? db.player.findMany({ where: { id: { in: poolIds } } }) : Promise.resolve<Player[]>([]),
+    isLobby ? Promise.resolve<AuctionLot[]>([]) : db.auctionLot.findMany({ where: { roomId: room.id }, orderBy: { seq: 'asc' } }),
+    skipRetentions ? Promise.resolve([]) : db.squadEntry.findMany({ where: { roomId: room.id }, orderBy: { createdAt: 'asc' } }),
     db.chatMessage.findMany({
       where: { roomId: room.id },
       orderBy: { createdAt: 'desc' },
@@ -88,14 +93,19 @@ async function gather(roomId: string): Promise<SnapshotBundle | null> {
       orderBy: { createdAt: 'desc' },
       take: 30,
     }),
-    db.roomRetention.findMany({
+    skipRetentions ? Promise.resolve([]) : db.roomRetention.findMany({
       where: { roomId: room.id },
       orderBy: { retentionOrder: 'asc' },
     }),
   ])
 
-  const franchiseById = new Map(franchiseRows.map((f) => [f.id, toFranchiseDTO(f)]))
-  const franchises = franchiseIds.map((id) => franchiseById.get(id)).filter((f): f is FranchiseDTO => !!f)
+  // Populate any extra retained player details not in poolIds into poolPlayers
+  const missingSquadIds = squadRows.filter((r) => !poolPlayers.has(r.playerId)).map((r) => r.playerId)
+  if (missingSquadIds.length > 0) {
+    const extraMap = await getCachedPlayersMap(missingSquadIds)
+    for (const [id, dto] of extraMap) poolPlayers.set(id, dto)
+  }
+
   const lots: LotDTO[] = lotRows.map((l) => ({
     id: l.id,
     seq: l.seq,
@@ -105,24 +115,16 @@ async function gather(roomId: string): Promise<SnapshotBundle | null> {
     soldPrice: l.soldPrice,
   }))
 
-  const playerById = new Map<string, PlayerDTO>(poolRows.map((p) => [p.id, toPlayerDTO(p)]))
-  const poolPlayers = poolIds.map((id) => playerById.get(id)).filter((p): p is PlayerDTO => !!p)
+  const poolPlayersList = poolIds.map((id) => poolPlayers.get(id)).filter((p): p is PlayerDTO => !!p)
   const hammered = new Set(lotRows.map((l) => l.playerId))
   const remainingPlayerIds = poolIds.filter((id) => !hammered.has(id))
-  const remainingPlayers = remainingPlayerIds.map((id) => playerById.get(id)).filter((p): p is PlayerDTO => !!p)
+  const remainingPlayers = remainingPlayerIds.map((id) => poolPlayers.get(id)).filter((p): p is PlayerDTO => !!p)
 
-  const teams = await computeTeamStates({
-    roomId: room.id,
-    franchises,
-    rule,
-    poolPlayers: playerById,
-    remainingPlayers,
-    started: poolIds.length > 0,
-  })
+  const teams = teamStatesFromRows(squadRows, franchises, rule, poolPlayers, remainingPlayers, poolIds.length > 0)
 
   const rt = runtimes.get(room.id)
   let runtime: RuntimeDTO | null = rt ? runtimeDTO(rt) : null
-  if (!runtime && room.phase) runtime = await reconstructRuntime(room, lotRows, playerById, rule, participants)
+  if (!runtime && room.phase) runtime = await reconstructRuntime(room, lotRows, poolPlayers, rule, participants)
 
   // Bid ladder for the lot under the hammer: from the runtime when hot, else
   // rebuilt from the DB (recovered / completed rooms).
@@ -192,7 +194,7 @@ async function gather(roomId: string): Promise<SnapshotBundle | null> {
       lots,
       retentions,
       remainingPlayerIds,
-      poolPlayers,
+      poolPlayers: poolPlayersList,
       chat,
       recentEvents,
       presence: presenceOf(room.code),
@@ -273,8 +275,12 @@ function personalize(b: SnapshotBundle, sessionId: string | null): RoomSnapshotD
   return { ...b.base, myParticipantId: mine?.id ?? null, myFranchiseId: mine?.franchiseId ?? null }
 }
 
-export async function buildSnapshot(roomId: string, sessionId: string | null): Promise<RoomSnapshotDTO | null> {
-  const b = await gather(roomId)
+export async function buildSnapshot(
+  roomId: string,
+  sessionId: string | null,
+  prefetchedRoom?: (Room & { ruleProfile: RuleProfile }) | null,
+): Promise<RoomSnapshotDTO | null> {
+  const b = await gather(roomId, prefetchedRoom)
   return b ? personalize(b, sessionId) : null
 }
 

@@ -512,6 +512,7 @@ export interface ClientToServerEvents {
 export interface ServerToClientEvents {
   /** Full authoritative snapshot — on hello / reconnect / big transitions. */
   'room:state': (s: RoomSnapshotDTO) => void
+  'room:joined': (p: { myParticipantId: string; myFranchiseId: string | null; participants: ParticipantDTO[] }) => void
   'room:participants': (p: { participants: ParticipantDTO[] }) => void
   'teams:state': (p: { teams: TeamStateDTO[] }) => void
   'runtime:update': (p: { runtime: RuntimeDTO; serverTime: number; remainingPlayerIds: string[] }) => void

@@ -12,6 +12,7 @@
 import type { Participant, Room, RuleProfile } from '@prisma/client'
 import { db } from './db'
 import { toFranchiseDTO, toPlayerDTO, toPlayerSetDTO, toRuleProfileDTO } from './serialize'
+import { getCachedAllPlayersWithSet, getCachedFranchises, getCachedPlayerSets } from './catalog-cache'
 import { applyPresetRetentions, setFranchiseRetentions, finalizeRoomRetentions } from './retention'
 import {
   EngineError,
@@ -25,7 +26,7 @@ import {
   clearRoomReady,
 } from './context'
 import { limiter } from './ratelimit'
-import { runtimes, withRoomLock, runtimeDTO, clearTimer, type RoomRuntime } from './state'
+import { codeToRoomId, enqueuePersist, runtimes, withRoomLock, runtimeDTO, clearTimer, type CachedParticipant, type RoomRuntime } from './state'
 import {
   BID_GRACE_MS,
   advanceAfterFlash,
@@ -140,11 +141,20 @@ async function displayNameForSession(sessionId: string): Promise<{ displayName: 
 
 /** Reactivate a returning participant; broadcast only when the flag flips. */
 async function reactivateParticipant(room: Room, participant: Participant): Promise<void> {
+  const rt = runtimes.get(room.id)
+  if (rt) {
+    rt.participantsBySession.set(participant.sessionId, {
+      id: participant.id,
+      role: participant.role,
+      franchiseId: participant.franchiseId,
+      isActive: true,
+    })
+  }
   if (!participant.isActive) {
     await db.participant.update({ where: { id: participant.id }, data: { isActive: true, lastSeenAt: new Date() } })
     emitToRoom(room.code, 'room:participants', { participants: await participantsDTO(room.id) })
   } else {
-    await db.participant.update({ where: { id: participant.id }, data: { lastSeenAt: new Date() } })
+    void db.participant.update({ where: { id: participant.id }, data: { lastSeenAt: new Date() } }).catch(() => {})
   }
 }
 
@@ -195,12 +205,14 @@ export function registerHandlers(socket: PuSocket): void {
       if (!limiter.check(`hello:${socket.id}`, 10, 10_000)) {
         return failAck('RATE_LIMITED', 'Slow down — too many room loads in a row')
       }
-      const room = await db.room.findUnique({ where: { code: parsed.data.code }, include: { ruleProfile: true } })
+      const room = await db.room.findUnique({
+        where: { code: parsed.data.code },
+        include: { ruleProfile: true, participants: { where: { sessionId } } },
+      })
       if (!room) return failAck('NOT_FOUND', 'No auction room with that code')
       if (room.status === 'CLOSED') return failAck('ROOM_CLOSED', 'This room has been closed by the host')
-      const participant = await db.participant.findUnique({
-        where: { roomId_sessionId: { roomId: room.id, sessionId } },
-      })
+      codeToRoomId.set(room.code, room.id)
+      const participant = room.participants[0] ?? null
       // NOTE: the room code IS the invitation — private rooms are simply not
       // listed in public discovery; anyone holding the code may view the room.
       joinRoom(socket, room.code)
@@ -209,7 +221,7 @@ export function registerHandlers(socket: PuSocket): void {
         presenceJoined(room.code, participant, socket.id)
       }
       if (room.status === 'LIVE' || room.status === 'PAUSED') await ensureRuntime(room.id)
-      const snap = await buildSnapshot(room.id, sessionId)
+      const snap = await buildSnapshot(room.id, sessionId, room)
       if (snap) socket.emit('room:state', snap)
       return { ok: true }
     }),
@@ -225,22 +237,45 @@ export function registerHandlers(socket: PuSocket): void {
       if (!limiter.check(`join:${socket.id}`, RATE_LIMITS.joinPerMinute, 60_000)) {
         return failAck('RATE_LIMITED', 'Too many join attempts — wait a moment')
       }
-      const room = await db.room.findUnique({ where: { code }, include: { ruleProfile: true } })
+      const [room, who] = await Promise.all([
+        db.room.findUnique({
+          where: { code },
+          include: { ruleProfile: true, participants: { orderBy: { joinedAt: 'asc' } } },
+        }),
+        displayNameForSession(sessionId),
+      ])
       if (!room) return failAck('NOT_FOUND', 'No auction room with that code')
-      const participant = await db.participant.findUnique({
-        where: { roomId_sessionId: { roomId: room.id, sessionId } },
-      })
+      codeToRoomId.set(room.code, room.id)
+      const existingParticipants = room.participants
+      const participant = existingParticipants.find((pt) => pt.sessionId === sessionId) ?? null
       // The code is the invite — private rooms are unlisted, not locked.
       if (room.status === 'CLOSED') return failAck('ROOM_CLOSED', 'This room has been closed by the host')
 
-      // Already a participant → idempotent re-join (reactivate + fresh state).
+      const wasInThisRoom = socket.data.roomCode === room.code
+
+      // Already a participant → idempotent re-join (reactivate + instant sync).
       if (participant) {
         joinRoom(socket, room.code)
         await reactivateParticipant(room, participant)
         presenceJoined(room.code, participant, socket.id)
         if (room.status === 'LIVE' || room.status === 'PAUSED') await ensureRuntime(room.id)
-        const snap = await buildSnapshot(room.id, sessionId)
-        if (snap) socket.emit('room:state', snap)
+        if (wasInThisRoom) {
+          socket.emit('room:joined', {
+            myParticipantId: participant.id,
+            myFranchiseId: participant.franchiseId,
+            participants: existingParticipants.map((pt) => ({
+              id: pt.id,
+              displayName: pt.displayName,
+              role: pt.role as ParticipantRole,
+              franchiseId: pt.franchiseId,
+              isActive: true,
+              isReady: isParticipantReady(room.id, pt.id),
+            })),
+          })
+        } else {
+          const snap = await buildSnapshot(room.id, sessionId, room)
+          if (snap) socket.emit('room:state', snap)
+        }
         return { ok: true }
       }
 
@@ -253,17 +288,11 @@ export function registerHandlers(socket: PuSocket): void {
           return failAck('ROOM_NOT_LOBBY', msg)
         }
         const roomFids = parseFranchiseIds(room)
-        const playerParticipantCount = await db.participant.count({
-          where: { roomId: room.id, role: { in: ['HOST', 'PLAYER'] } },
-        })
+        const playerParticipantCount = existingParticipants.filter((pt) => pt.role === 'HOST' || pt.role === 'PLAYER').length
         if (playerParticipantCount >= roomFids.length) {
           return failAck('ROOM_FULL', 'All player seats in this room are filled — you can join as a spectator')
         }
-        const claimed = await db.participant.findMany({
-          where: { roomId: room.id, franchiseId: { not: null } },
-          select: { franchiseId: true },
-        })
-        const claimedSet = new Set(claimed.map((c) => c.franchiseId as string))
+        const claimedSet = new Set(existingParticipants.map((c) => c.franchiseId).filter((fid): fid is string => !!fid))
         if (roomFids.every((f) => claimedSet.has(f))) {
           return failAck('ROOM_FULL', 'Every franchise in this room already has an owner')
         }
@@ -276,7 +305,6 @@ export function registerHandlers(socket: PuSocket): void {
         }
       }
 
-      const who = await displayNameForSession(sessionId)
       let created: Participant
       try {
         created = await db.participant.create({
@@ -299,26 +327,65 @@ export function registerHandlers(socket: PuSocket): void {
             await reactivateParticipant(room, existing)
             presenceJoined(room.code, existing, socket.id)
             if (room.status === 'LIVE' || room.status === 'PAUSED') await ensureRuntime(room.id)
-            const snap = await buildSnapshot(room.id, sessionId)
-            if (snap) socket.emit('room:state', snap)
+            if (wasInThisRoom) {
+              socket.emit('room:joined', {
+                myParticipantId: existing.id,
+                myFranchiseId: existing.franchiseId,
+                participants: await participantsDTO(room.id),
+              })
+            } else {
+              const snap = await buildSnapshot(room.id, sessionId, room)
+              if (snap) socket.emit('room:state', snap)
+            }
             return { ok: true }
           }
         }
         throw e
       }
-      await db.roomEvent.create({
-        data: {
-          roomId: room.id,
-          type: ROOM_EVENTS.PARTICIPANT_JOINED,
-          payloadJson: JSON.stringify({ participantId: created.id, role: created.role, name: created.displayName }),
-        },
-      })
+
+      const rt = runtimes.get(room.id)
+      if (rt) {
+        rt.participantsBySession.set(sessionId, {
+          id: created.id,
+          role: created.role,
+          franchiseId: created.franchiseId,
+          isActive: true,
+        })
+      }
+      void db.roomEvent
+        .create({
+          data: {
+            roomId: room.id,
+            type: ROOM_EVENTS.PARTICIPANT_JOINED,
+            payloadJson: JSON.stringify({ participantId: created.id, role: created.role, name: created.displayName }),
+          },
+        })
+        .catch(() => {})
+
       joinRoom(socket, room.code)
       presenceJoined(room.code, created, socket.id)
       if (room.status === 'LIVE' || room.status === 'PAUSED') await ensureRuntime(room.id)
-      emitToRoom(room.code, 'room:participants', { participants: await participantsDTO(room.id) })
-      const snap = await buildSnapshot(room.id, sessionId)
-      if (snap) socket.emit('room:state', snap)
+
+      const nextParticipants = [...existingParticipants, created].map((pt) => ({
+        id: pt.id,
+        displayName: pt.displayName,
+        role: pt.role as ParticipantRole,
+        franchiseId: pt.franchiseId,
+        isActive: pt.isActive,
+        isReady: isParticipantReady(room.id, pt.id),
+      }))
+      emitToRoom(room.code, 'room:participants', { participants: nextParticipants })
+      if (wasInThisRoom) {
+        // Client already holds the full room:state snapshot from room:hello; patch identity immediately.
+        socket.emit('room:joined', {
+          myParticipantId: created.id,
+          myFranchiseId: created.franchiseId,
+          participants: nextParticipants,
+        })
+      } else {
+        const snap = await buildSnapshot(room.id, sessionId, room)
+        if (snap) socket.emit('room:state', snap)
+      }
       console.log(`[engine] ${created.displayName} joined room ${room.code} as ${created.role}`)
       return { ok: true }
     }),
@@ -384,12 +451,7 @@ export function registerHandlers(socket: PuSocket): void {
         return failAck('INVALID_FRANCHISE', 'That franchise is not part of this room')
       }
       try {
-        await db.$transaction(async (tx) => {
-          if (participant.franchiseId) {
-            await tx.participant.update({ where: { id: participant.id }, data: { franchiseId: null } })
-          }
-          await tx.participant.update({ where: { id: participant.id }, data: { franchiseId: parsed.data.franchiseId } })
-        })
+        await db.participant.update({ where: { id: participant.id }, data: { franchiseId: parsed.data.franchiseId } })
       } catch (e) {
         if (isUniqueViolation(e)) return failAck('TEAM_TAKEN', 'That franchise is already taken — pick another one')
         throw e
@@ -456,8 +518,14 @@ export function registerHandlers(socket: PuSocket): void {
       if (room.status !== 'LOBBY') return failAck('ROOM_NOT_LOBBY', 'The auction has already started')
       if (!isValidMode(room.format)) return failAck('INVALID_MODE', 'Unsupported auction mode')
 
-      const participants = await db.participant.findMany({ where: { roomId: room.id } })
       const fids = parseFranchiseIds(room)
+      const [participants, retentions, allPlayers, franchises, playerSets] = await Promise.all([
+        db.participant.findMany({ where: { roomId: room.id } }),
+        db.roomRetention.findMany({ where: { roomId: room.id } }),
+        getCachedAllPlayersWithSet(),
+        getCachedFranchises(fids),
+        getCachedPlayerSets(),
+      ])
       const claimedFids = new Set(
         participants.filter((pp) => pp.franchiseId && fids.includes(pp.franchiseId)).map((pp) => pp.franchiseId as string),
       )
@@ -465,14 +533,7 @@ export function registerHandlers(socket: PuSocket): void {
         return failAck('NEED_TWO_TEAMS', 'At least two franchises must be claimed before the gavel drops')
       }
 
-      // 1. Load any retained players in this room
-      const retentions = await db.roomRetention.findMany({
-        where: { roomId: room.id },
-      })
       const retainedPlayerIds = new Set(retentions.map((r) => r.playerId))
-
-      // 2. Freeze the mode-specific player pool EXCLUDING retained players.
-      const allPlayers = await db.player.findMany({ include: { set: true } })
       const poolIds = buildModePoolIds(
         room.format as AuctionFormat,
         allPlayers,
@@ -480,15 +541,12 @@ export function registerHandlers(socket: PuSocket): void {
         retainedPlayerIds
       )
 
-      const franchiseRows = await db.franchise.findMany({ where: { id: { in: fids } } })
-      const franchises = franchiseRows.map(toFranchiseDTO).sort((a, b) => a.order - b.order)
-
-      // 3. Load player sets ordered by order ascending
-      const setRows = await db.playerSet.findMany({ orderBy: { order: 'asc' } })
-      const playerSets = setRows.map(toPlayerSetDTO)
-
-      const poolRows = poolIds.length ? await db.player.findMany({ where: { id: { in: poolIds } } }) : []
-      const poolPlayers = new Map(poolRows.map((row) => [row.id, toPlayerDTO(row)]))
+      const playerById = new Map(allPlayers.map((row) => [row.id, toPlayerDTO(row)]))
+      const poolPlayers = new Map<string, PlayerDTO>()
+      for (const id of poolIds) {
+        const dto = playerById.get(id)
+        if (dto) poolPlayers.set(id, dto)
+      }
       const remaining = new Set(poolIds)
 
       // 4. Find the first active set that contains pool players
@@ -497,26 +555,21 @@ export function registerHandlers(socket: PuSocket): void {
 
       const now = Date.now()
       try {
-        await db.$transaction(async (tx) => {
-          // Ensure all retentions are populated into SquadEntry if not already created
-          for (const ret of retentions) {
-            const existingSquad = await tx.squadEntry.findUnique({
-              where: { roomId_playerId: { roomId: room.id, playerId: ret.playerId } },
-            })
-            if (!existingSquad) {
-              await tx.squadEntry.create({
-                data: {
-                  roomId: room.id,
-                  franchiseId: ret.franchiseId,
-                  playerId: ret.playerId,
-                  lotId: null,
-                  price: ret.price,
-                  acquisitionType: 'RETAINED',
-                },
-              })
-            }
-          }
-          const res = await tx.room.updateMany({
+        if (retentions.length > 0) {
+          await db.squadEntry.createMany({
+            data: retentions.map((ret) => ({
+              roomId: room.id,
+              franchiseId: ret.franchiseId,
+              playerId: ret.playerId,
+              lotId: null,
+              price: ret.price,
+              acquisitionType: 'RETAINED',
+            })),
+            skipDuplicates: true,
+          })
+        }
+        const [res] = await db.$transaction([
+          db.room.updateMany({
             where: { id: room.id, status: 'LOBBY' },
             data: {
               status: 'LIVE',
@@ -529,9 +582,8 @@ export function registerHandlers(socket: PuSocket): void {
               currentDeadline: null,
               currentLotId: null,
             },
-          })
-          if (res.count === 0) throw new EngineError('ROOM_NOT_LOBBY', 'The auction has already started')
-          await tx.roomEvent.create({
+          }),
+          db.roomEvent.create({
             data: {
               roomId: room.id,
               type: ROOM_EVENTS.AUCTION_STARTED,
@@ -541,8 +593,9 @@ export function registerHandlers(socket: PuSocket): void {
                 initialSetName: firstSet?.name,
               }),
             },
-          })
-        })
+          }),
+        ])
+        if (res.count === 0) return failAck('ROOM_NOT_LOBBY', 'The auction has already started')
       } catch (e) {
         if (e instanceof EngineError) return failAck(e.code, e.message)
         throw e
@@ -577,17 +630,24 @@ export function registerHandlers(socket: PuSocket): void {
         activeSet: firstSet ?? null,
         playerSets,
         completedSetIds: new Set<string>(),
+        participantsBySession: new Map<string, CachedParticipant>(
+          participants.map((pp) => [pp.sessionId, { id: pp.id, role: pp.role, franchiseId: pp.franchiseId, isActive: pp.isActive }]),
+        ),
+        teamStates: null,
+        seenBidKeys: new Set<string>(),
+        persistQueue: Promise.resolve(),
       }
       runtimes.set(room.id, rt)
+      codeToRoomId.set(room.code, room.id)
       clearRoomReady(room.id)
 
       // Immediately select and present Lot 1 (Phase 09: Automatic Sequential Random Selection)
+      // selectAndPresentNextPlayer -> createLot already broadcasts the updated room state.
       await withRoomLock(rt, async () => {
         await selectAndPresentNextPlayer(rt)
       })
 
       console.log(`[engine] room ${room.code} LIVE — pool of ${poolIds.length} players, active set: ${firstSet?.name ?? 'Set 1'}`)
-      await broadcastRoomState(room.code)
       return { ok: true }
     }),
   )
@@ -602,7 +662,7 @@ export function registerHandlers(socket: PuSocket): void {
   // 7 ─ bid:place (the critical path) ─────────────────────────────────────────
   socket.on('bid:place', (p, ack) =>
     handle(ack, async (): Promise<BidAck> => {
-      const sessionId = await auth()
+      const sessionId = socket.data.sessionId ?? (await auth())
       const parsed = bidSchema.safeParse(p ?? {})
       if (!parsed.success) return failAck('INVALID_PAYLOAD', 'That bid did not parse — check the amount') as BidAck
       const { lotId, amount, idempotencyKey } = parsed.data
@@ -610,10 +670,16 @@ export function registerHandlers(socket: PuSocket): void {
         return failAck('RATE_LIMITED', 'Easy — that is too many bids too quickly') as BidAck
       }
       const code = requireRoomCode(socket)
-      const room = await db.room.findUnique({ where: { code } })
-      if (!room) return failAck('NOT_FOUND', 'That room no longer exists') as BidAck
-      if (room.status === 'CLOSED') return failAck('ROOM_CLOSED', 'This room has been closed') as BidAck
-      const rt = runtimes.get(room.id)
+      let roomId = codeToRoomId.get(code)
+      let rt = roomId ? runtimes.get(roomId) : undefined
+      if (!rt) {
+        const room = await db.room.findUnique({ where: { code }, select: { id: true, status: true } })
+        if (!room) return failAck('NOT_FOUND', 'That room no longer exists') as BidAck
+        if (room.status === 'CLOSED') return failAck('ROOM_CLOSED', 'This room has been closed') as BidAck
+        roomId = room.id
+        codeToRoomId.set(code, room.id)
+        rt = runtimes.get(room.id)
+      }
       if (!rt || rt.status !== 'LIVE' || rt.phase !== 'BIDDING') {
         return failAck('NOT_BIDDING', 'Bidding is closed right now') as BidAck
       }
@@ -628,9 +694,19 @@ export function registerHandlers(socket: PuSocket): void {
         if (rt.deadlineAt == null || Date.now() > rt.deadlineAt + BID_GRACE_MS) {
           throw new EngineError('LOT_CLOSED', 'The hammer has fallen on this lot')
         }
-        const participant = await db.participant.findUnique({
-          where: { roomId_sessionId: { roomId: room.id, sessionId } },
-        })
+
+        // Fast in-memory participant lookup (falls back to DB only on cache miss).
+        let participant: CachedParticipant | undefined = rt.participantsBySession.get(sessionId)
+        if (!participant) {
+          const row = await db.participant.findUnique({
+            where: { roomId_sessionId: { roomId: rt.roomId, sessionId } },
+            select: { id: true, role: true, franchiseId: true, isActive: true },
+          })
+          if (row) {
+            participant = row
+            rt.participantsBySession.set(sessionId, row)
+          }
+        }
         if (!participant || participant.role === 'SPECTATOR') {
           throw new EngineError('SPECTATOR', 'Spectators cannot bid — claim a franchise in the lobby')
         }
@@ -639,9 +715,10 @@ export function registerHandlers(socket: PuSocket): void {
           throw new EngineError('NO_TEAM', 'You do not have a franchise yet — claim a team first')
         }
 
-        // Idempotency: a retried bid is acknowledged, never double-processed.
-        const existing = await db.bid.findUnique({ where: { idempotencyKey } })
-        if (existing) return { ok: true, accepted: true, duplicate: true }
+        // In-memory idempotency check (microseconds) before any DB access.
+        if (rt.seenBidKeys.has(idempotencyKey)) {
+          return { ok: true, accepted: true, duplicate: true }
+        }
 
         if (rt.currentBid && rt.currentBid.franchiseId === participant.franchiseId) {
           throw new EngineError('OWN_BID', 'Outbid yourself? You already hold the highest bid')
@@ -651,16 +728,18 @@ export function registerHandlers(socket: PuSocket): void {
           throw new EngineError('TOO_LOW', `Bid too low — next valid bid is ${formatPrice(minNext)}`)
         }
 
-        // Full legality against authoritative team state.
+        // Full legality against cached authoritative team state (populated once per lot/sale).
         const remainingPlayers: PlayerDTO[] = remainingPlayersOf(rt)
-        const teams = await computeTeamStates({
-          roomId: room.id,
-          franchises: rt.franchises,
-          rule: rt.rule,
-          poolPlayers: rt.poolPlayers,
-          remainingPlayers,
-          started: true,
-        })
+        const teams =
+          rt.teamStates ??
+          (rt.teamStates = await computeTeamStates({
+            roomId: rt.roomId,
+            franchises: rt.franchises,
+            rule: rt.rule,
+            poolPlayers: rt.poolPlayers,
+            remainingPlayers,
+            started: true,
+          }))
         const team = teams.find((t) => t.franchiseId === participant.franchiseId)
         if (!team) throw new EngineError('NO_TEAM', 'Your franchise is not part of this auction')
         const player = rt.lotPlayer
@@ -681,42 +760,13 @@ export function registerHandlers(socket: PuSocket): void {
           throw new EngineError(rejection, bidErrorMessage(rejection, { amount, next: minNext, rule: rt.rule, team, reserve, basePrice: rt.basePrice }))
         }
 
-        // Accept — soft close extends the clock when we are inside the final window.
+        // Restart the clock on every accepted bid using the room's configured bid timer
+        // from settings (never dropping to a short 5-6s soft-close window).
         const now = Date.now()
-        let deadlineAt = rt.deadlineAt
-        if (deadlineAt - now < rt.rule.extensionSeconds * 1000) {
-          deadlineAt = now + rt.rule.extensionSeconds * 1000
-        }
-        try {
-          await db.$transaction([
-            db.bid.create({
-              data: {
-                lotId,
-                participantId: participant.id,
-                franchiseId: participant.franchiseId,
-                amount,
-                idempotencyKey,
-              },
-            }),
-            db.room.update({ where: { id: room.id }, data: { currentDeadline: new Date(deadlineAt) } }),
-            db.roomEvent.create({
-              data: {
-                roomId: room.id,
-                type: ROOM_EVENTS.BID_PLACED,
-                payloadJson: JSON.stringify({
-                  lotId,
-                  amount,
-                  franchiseId: participant.franchiseId,
-                  participantId: participant.id,
-                }),
-              },
-            }),
-          ])
-        } catch (e) {
-          if (isUniqueViolation(e)) return { ok: true, accepted: true, duplicate: true }
-          throw e
-        }
+        const resetSeconds = Math.max(rt.rule.bidSeconds, rt.rule.extensionSeconds)
+        const deadlineAt = now + resetSeconds * 1000
 
+        rt.seenBidKeys.add(idempotencyKey)
         rt.currentBid = { amount, franchiseId: participant.franchiseId, participantId: participant.id }
         rt.nextBidAmount = computeNextBid(rt.basePrice, amount, rt.rule.bidTiers)
         rt.deadlineAt = deadlineAt
@@ -736,6 +786,42 @@ export function registerHandlers(socket: PuSocket): void {
           deadlineAt,
           nextBidAmount: rt.nextBidAmount,
         })
+
+        // Persist bid + deadline + event in order in the background so the socket ack
+        // and room broadcast return in microseconds without waiting for remote DB RTT.
+        const persistFranchiseId = participant.franchiseId
+        const persistParticipantId = participant.id
+        enqueuePersist(rt, `bid:${amount}`, async () => {
+          try {
+            await db.$transaction([
+              db.bid.create({
+                data: {
+                  lotId,
+                  participantId: persistParticipantId,
+                  franchiseId: persistFranchiseId,
+                  amount,
+                  idempotencyKey,
+                },
+              }),
+              db.room.update({ where: { id: rt.roomId }, data: { currentDeadline: new Date(deadlineAt) } }),
+              db.roomEvent.create({
+                data: {
+                  roomId: rt.roomId,
+                  type: ROOM_EVENTS.BID_PLACED,
+                  payloadJson: JSON.stringify({
+                    lotId,
+                    amount,
+                    franchiseId: persistFranchiseId,
+                    participantId: persistParticipantId,
+                  }),
+                },
+              }),
+            ])
+          } catch (e) {
+            if (!isUniqueViolation(e)) throw e
+          }
+        })
+
         return { ok: true, accepted: true }
       })
     }),
@@ -758,6 +844,7 @@ export function registerHandlers(socket: PuSocket): void {
       if (rt.status !== 'LIVE') return failAck('NOT_LIVE', 'The auction is not running')
       await withRoomLock(rt, async () => {
         if (rt.status !== 'LIVE') return
+        await rt.persistQueue
         if (rt.phase === 'BIDDING' || rt.phase === 'NOMINATION') {
           rt.pausedRemainingMs = rt.deadlineAt != null ? Math.max(0, rt.deadlineAt - Date.now()) : null
         }
@@ -910,8 +997,8 @@ export function registerHandlers(socket: PuSocket): void {
         return failAck('VALIDATION', validation.errors.join('; '))
       }
 
-      await db.$transaction(async (tx) => {
-        await tx.ruleProfile.update({
+      await db.$transaction([
+        db.ruleProfile.update({
           where: { id: room.ruleProfileId },
           data: {
             purse: inputRules.purse,
@@ -927,8 +1014,8 @@ export function registerHandlers(socket: PuSocket): void {
             enforceMinSquadReserve: inputRules.enforceMinSquadReserve,
             marqueeFirst: inputRules.marqueeFirst,
           },
-        })
-        await tx.roomEvent.create({
+        }),
+        db.roomEvent.create({
           data: {
             roomId: room.id,
             type: ROOM_EVENTS.RULES_UPDATED,
@@ -937,8 +1024,8 @@ export function registerHandlers(socket: PuSocket): void {
               rules: inputRules,
             }),
           },
-        })
-      })
+        }),
+      ])
 
       // Reset readiness when configuration changes
       clearRoomReady(room.id)
@@ -1060,10 +1147,12 @@ export function registerHandlers(socket: PuSocket): void {
       ])
       const rt = runtimes.get(room.id)
       if (rt) {
+        await rt.persistQueue
         clearTimer(rt)
         rt.status = 'COMPLETED'
         rt.phase = null
         rt.deadlineAt = null
+        codeToRoomId.delete(room.code)
         runtimes.delete(room.id)
       }
       emitToRoom(room.code, 'room:closed', { reason })
@@ -1215,6 +1304,11 @@ export function registerHandlers(socket: PuSocket): void {
           )
           if (!stillConnected) {
             clearParticipantReady(room.id, p.id)
+            const rt = runtimes.get(room.id)
+            if (rt) {
+              const cached = rt.participantsBySession.get(sessionId)
+              if (cached) cached.isActive = false
+            }
             await db.participant.update({ where: { id: p.id }, data: { isActive: false, lastSeenAt: new Date() } })
             emitToRoom(code, 'room:participants', { participants: await participantsDTO(room.id) })
             console.log(`[engine] ${p.displayName} went inactive in room ${code} (all tabs closed)`)

@@ -140,7 +140,8 @@ export function LiveCountdownRing({
       deadlineAt > prev.deadlineAt + 400 &&
       curSeq > prev.bidSeq
     ) {
-      const text = extensionSeconds ? `+${extensionSeconds}s reset` : 'Extended'
+      const resetSec = Math.max(1, Math.round(windowMs / 1000))
+      const text = `Reset ${resetSec}s`
       setExtendedBadge(text)
       timer = setTimeout(() => setExtendedBadge(null), 1600)
     }
@@ -148,7 +149,7 @@ export function LiveCountdownRing({
     return () => {
       if (timer) clearTimeout(timer)
     }
-  }, [deadlineAt, lotId, bidSeq, extensionSeconds])
+  }, [deadlineAt, lotId, bidSeq, windowMs])
 
   // Drive SVG strokeDashoffset smoothly via rAF + sync discrete seconds state.
   useEffect(() => {
