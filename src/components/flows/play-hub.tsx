@@ -20,6 +20,7 @@ import { toast } from 'sonner'
 import type { FranchiseDTO } from '@shared/types'
 import { ROOM_CODE_ALPHABET, ROOM_CODE_LENGTH } from '@shared/constants'
 import { cn } from '@/lib/utils'
+import { warmAuctionEngine } from '@/lib/warm-engine'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -76,6 +77,7 @@ export function PlayHub() {
   }, [])
 
   useEffect(() => {
+    warmAuctionEngine()
     void load()
   }, [load])
 

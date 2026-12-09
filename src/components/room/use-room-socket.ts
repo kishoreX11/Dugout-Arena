@@ -50,14 +50,20 @@ export function useRoomSocket(code: string) {
   useEffect(() => {
     let disposed = false
     let sock: PuSocket | null = null
+    let retriedAuth = false
+    let authBlocked = false
+
+    async function fetchTicket(): Promise<string> {
+      const res = await fetch('/api/socket/ticket', { method: 'POST', cache: 'no-store' })
+      const json = (await res.json()) as { ok: boolean; data?: { ticket: string } }
+      if (!json.ok || !json.data) throw new Error('no ticket')
+      return json.data.ticket
+    }
 
     async function connect() {
       let ticket = ''
       try {
-        const res = await fetch('/api/socket/ticket', { method: 'POST' })
-        const json = (await res.json()) as { ok: boolean; data?: { ticket: string } }
-        if (!json.ok || !json.data) throw new Error('no ticket')
-        ticket = json.data.ticket
+        ticket = await fetchTicket()
       } catch {
         if (!disposed) setFatal({ code: 'TICKET_FAILED', message: 'Could not start a session — check your connection and reload.' })
         return
@@ -77,14 +83,14 @@ export function useRoomSocket(code: string) {
         reconnection: true,
         reconnectionDelay: 800,
         reconnectionDelayMax: 4000,
-        timeout: 12000,
+        timeout: 20000,
       })
       socketRef.current = sock
 
       sock.on('connect', () => {
         setConnection('connected')
         // (Re)send hello for a full authoritative snapshot — also covers reconnects.
-        sock?.timeout(10000).emit('room:hello', { code }, (err, resp: Ack) => {
+        sock?.timeout(15000).emit('room:hello', { code }, (err, resp: Ack) => {
           if (err) return
           if (resp && resp.ok === false) {
             setFatal({ code: resp.error?.code ?? 'ROOM_ERROR', message: resp.error?.message ?? 'Could not open this room' })
@@ -92,14 +98,38 @@ export function useRoomSocket(code: string) {
         })
       })
 
+      sock.on('room:error', (err) => {
+        if (disposed) return
+        if (err.code === 'AUTH_FAILED' && !retriedAuth) {
+          retriedAuth = true
+          void fetchTicket()
+            .then((fresh) => {
+              if (disposed || !sock) return
+              sock.auth = { ticket: fresh }
+              if (!sock.connected) sock.connect()
+            })
+            .catch(() => {
+              authBlocked = true
+              sock?.disconnect()
+              setFatal({ code: err.code, message: err.message })
+            })
+          return
+        }
+        if (err.code === 'AUTH_FAILED' || !snapshotRef.current) {
+          authBlocked = true
+          sock?.disconnect()
+          setFatal({ code: err.code, message: err.message })
+        }
+      })
+
       sock.on('disconnect', (reason) => {
-        if (reason === 'io client disconnect') return
+        if (reason === 'io client disconnect' || authBlocked) return
         setConnection((c) => (c === 'connected' ? 'reconnecting' : c))
         // A server-side disconnect (engine restart / hot reload) does NOT
         // auto-reconnect in socket.io — bridge it manually so the room heals.
         if (reason === 'io server disconnect') {
           setTimeout(() => {
-            if (sock && socketRef.current === sock && !sock.connected) sock.connect()
+            if (!authBlocked && sock && socketRef.current === sock && !sock.connected) sock.connect()
           }, 600)
         }
       })

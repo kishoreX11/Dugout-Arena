@@ -29,6 +29,13 @@ export function RoomClient({ code }: { code: string }) {
   const { soundEffects } = usePrefs()
   const isDesktop = useIsDesktop()
   const [reportOpen, setReportOpen] = useState(false)
+  const [slowEnter, setSlowEnter] = useState(false)
+
+  useEffect(() => {
+    if (snapshot || fatal) return
+    const t = setTimeout(() => setSlowEnter(true), 4500)
+    return () => clearTimeout(t)
+  }, [snapshot, fatal])
 
   const me = useMemo(
     () => snapshot?.participants.find((p) => p.id === snapshot.myParticipantId) ?? null,
@@ -166,10 +173,15 @@ export function RoomClient({ code }: { code: string }) {
   if (!snapshot) {
     return (
       <main id="main" className="flex-1 grid place-items-center px-4">
-        <div className="text-center space-y-3">
+        <div className="text-center space-y-3 max-w-sm">
           <Loader2 className="mx-auto size-8 animate-spin text-primary" />
           <p className="font-display font-semibold text-lg">Entering the arena…</p>
           <p className="text-sm text-muted-foreground">Room {code}</p>
+          {slowEnter && (
+            <p className="text-xs text-muted-foreground/80">
+              Waking up the live auction server — free hosting can take up to 50s on the first load.
+            </p>
+          )}
         </div>
       </main>
     )

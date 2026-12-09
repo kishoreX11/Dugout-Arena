@@ -1,4 +1,4 @@
-import { randomInt } from 'crypto'
+import { randomInt, randomUUID } from 'crypto'
 import { NextRequest } from 'next/server'
 import { db } from '@/lib/db'
 import { fail, ok, zodFail } from '@/lib/api'
@@ -75,13 +75,54 @@ export async function POST(req: NextRequest) {
     const franchises = await db.franchise.findMany({
       where: { key: { in: uniqueKeys } },
       orderBy: { order: 'asc' }, // canonical team order, persisted in franchiseIdsJson
-      select: { id: true },
+      select: { id: true, shortName: true },
     })
     if (franchises.length !== uniqueKeys.length) {
       return fail('VALIDATION', 'One or more selected franchises do not exist in the catalog', 422)
     }
 
     const franchiseIds = franchises.map((f) => f.id)
+
+    // Preload preset retention lookup once outside the transaction so room creation
+    // avoids 100+ sequential round-trips over remote PostgreSQL.
+    const presetEntries: Array<{
+      franchiseId: string
+      playerId: string
+      retentionOrder: number
+      price: number
+      isUncapped: boolean
+    }> = []
+
+    if (input.rules.retentionPolicy === 'PRESET') {
+      const neededKeys = new Set<string>()
+      for (const f of franchises) {
+        const preset = VERIFIED_IPL_2025_RETENTIONS[f.shortName]
+        if (!preset) continue
+        for (const ret of preset.retentions) neededKeys.add(ret.playerKey)
+      }
+      if (neededKeys.size > 0) {
+        const presetPlayers = await db.player.findMany({
+          where: { key: { in: [...neededKeys] } },
+          select: { id: true, key: true },
+        })
+        const playerByKey = new Map(presetPlayers.map((p) => [p.key, p.id]))
+        for (const f of franchises) {
+          const preset = VERIFIED_IPL_2025_RETENTIONS[f.shortName]
+          if (!preset) continue
+          for (const ret of preset.retentions) {
+            const pid = playerByKey.get(ret.playerKey)
+            if (!pid) continue
+            presetEntries.push({
+              franchiseId: f.id,
+              playerId: pid,
+              retentionOrder: ret.order,
+              price: ret.price,
+              isUncapped: ret.isUncapped,
+            })
+          }
+        }
+      }
+    }
 
     // Atomically create RuleProfile, Room, Host Participant, and initial RoomEvent.
     // Retries code generation if an unlikely code collision occurs during concurrent creation.
@@ -90,126 +131,94 @@ export async function POST(req: NextRequest) {
 
     for (let attempt = 0; attempt < maxRetries; attempt++) {
       const candidateCode = randomRoomCode()
+      const hostId = randomUUID()
       try {
-        const room = await db.$transaction(async (tx) => {
-          // Check collision inside the transaction
-          const existing = await tx.room.findUnique({
-            where: { code: candidateCode },
-            select: { id: true },
-          })
-          if (existing) {
-            throw new Error('CODE_CLASH')
-          }
-
-          // One rule profile per room — created inside the transaction to prevent leaks
-          const ruleProfile = await tx.ruleProfile.create({
-            data: {
-              name: input.format === 'MEGA' ? 'Custom Mega' : 'Custom Mini',
-              version: 1,
-              format: input.format,
-              purse: input.rules.purse,
-              minSquad: input.rules.minSquad,
-              maxSquad: input.rules.maxSquad,
-              maxOverseas: input.rules.maxOverseas,
-              bidTiersJson: JSON.stringify(input.rules.bidTiers),
-              bidSeconds: input.rules.bidSeconds,
-              extensionSeconds: input.rules.extensionSeconds,
-              nominationSeconds: input.rules.nominationSeconds,
-              allowSpectators: input.rules.allowSpectators,
-              spectatorChat: input.rules.spectatorChat,
-              enforceMinSquadReserve: input.rules.enforceMinSquadReserve,
-              marqueeFirst: input.rules.marqueeFirst,
-              retentionPolicy: input.rules.retentionPolicy ?? 'NONE',
-              maxRetentions: input.rules.maxRetentions ?? 6,
-              retentionReferenceSeason: input.rules.retentionReferenceSeason ?? 2025,
-            },
-          })
-
-          const created = await tx.room.create({
-            data: {
-              code: candidateCode,
-              name: input.name,
-              isPublic: input.isPublic,
-              format: input.format,
-              hostSessionId: session.id,
-              ruleProfileId: ruleProfile.id,
-              franchiseIdsJson: JSON.stringify(franchiseIds),
-              poolSize: input.poolSize,
-              status: 'LOBBY',
-            },
-          })
-
-          // If preset retention policy is selected, initialize verified historical retentions
-          if (input.rules.retentionPolicy === 'PRESET') {
-            const allMasterPlayers = await tx.player.findMany({ select: { id: true, key: true } })
-            const playerByKey = new Map(allMasterPlayers.map((p) => [p.key, p.id]))
-            const fullFranchises = await tx.franchise.findMany({ where: { id: { in: franchiseIds } } })
-
-            for (const f of fullFranchises) {
-              const preset = VERIFIED_IPL_2025_RETENTIONS[f.shortName]
-              if (!preset) continue
-
-              for (const ret of preset.retentions) {
-                const pid = playerByKey.get(ret.playerKey)
-                if (!pid) continue
-
-                await tx.roomRetention.create({
-                  data: {
-                    roomId: created.id,
-                    franchiseId: f.id,
-                    playerId: pid,
-                    retentionOrder: ret.order,
-                    price: ret.price,
-                    isUncapped: ret.isUncapped,
-                    isFinalized: true,
-                    season: 2025,
-                    provenance: 'OFFICIAL_PRESET',
-                  },
-                })
-
-                await tx.squadEntry.create({
-                  data: {
-                    roomId: created.id,
-                    franchiseId: f.id,
-                    playerId: pid,
-                    lotId: null,
-                    price: ret.price,
-                    acquisitionType: 'RETAINED',
-                  },
-                })
-              }
-            }
-          }
-
-          const host = await tx.participant.create({
-            data: {
-              roomId: created.id,
-              sessionId: session.id,
-              userId: session.userId,
-              displayName: identity.displayName,
-              role: 'HOST',
-            },
-          })
-
-          await tx.room.update({
-            where: { id: created.id },
-            data: { hostParticipantId: host.id },
-          })
-
-          await tx.roomEvent.create({
-            data: {
-              roomId: created.id,
-              type: ROOM_EVENTS.ROOM_CREATED,
-              payloadJson: JSON.stringify({
-                hostName: identity.displayName,
-                name: input.name,
+        // Single nested write executes atomically without holding an interactive
+        // transaction handle across remote Neon PgBouncer round-trips (prevents P2028).
+        const room = await db.room.create({
+          data: {
+            code: candidateCode,
+            name: input.name,
+            isPublic: input.isPublic,
+            format: input.format,
+            hostSessionId: session.id,
+            hostParticipantId: hostId,
+            franchiseIdsJson: JSON.stringify(franchiseIds),
+            poolSize: input.poolSize,
+            status: 'LOBBY',
+            ruleProfile: {
+              create: {
+                name: input.format === 'MEGA' ? 'Custom Mega' : 'Custom Mini',
+                version: 1,
                 format: input.format,
-                isPublic: input.isPublic,
-              }),
+                purse: input.rules.purse,
+                minSquad: input.rules.minSquad,
+                maxSquad: input.rules.maxSquad,
+                maxOverseas: input.rules.maxOverseas,
+                bidTiersJson: JSON.stringify(input.rules.bidTiers),
+                bidSeconds: input.rules.bidSeconds,
+                extensionSeconds: input.rules.extensionSeconds,
+                nominationSeconds: input.rules.nominationSeconds,
+                allowSpectators: input.rules.allowSpectators,
+                spectatorChat: input.rules.spectatorChat,
+                enforceMinSquadReserve: input.rules.enforceMinSquadReserve,
+                marqueeFirst: input.rules.marqueeFirst,
+                retentionPolicy: input.rules.retentionPolicy ?? 'NONE',
+                maxRetentions: input.rules.maxRetentions ?? 6,
+                retentionReferenceSeason: input.rules.retentionReferenceSeason ?? 2025,
+              },
             },
-          })
-
-          return created
+            participants: {
+              create: {
+                id: hostId,
+                sessionId: session.id,
+                userId: session.userId,
+                displayName: identity.displayName,
+                role: 'HOST',
+              },
+            },
+            ...(presetEntries.length > 0
+              ? {
+                  retentions: {
+                    createMany: {
+                      data: presetEntries.map((entry) => ({
+                        franchiseId: entry.franchiseId,
+                        playerId: entry.playerId,
+                        retentionOrder: entry.retentionOrder,
+                        price: entry.price,
+                        isUncapped: entry.isUncapped,
+                        isFinalized: true,
+                        season: 2025,
+                        provenance: 'OFFICIAL_PRESET',
+                      })),
+                    },
+                  },
+                  squadEntries: {
+                    createMany: {
+                      data: presetEntries.map((entry) => ({
+                        franchiseId: entry.franchiseId,
+                        playerId: entry.playerId,
+                        lotId: null,
+                        price: entry.price,
+                        acquisitionType: 'RETAINED',
+                      })),
+                    },
+                  },
+                }
+              : {}),
+            events: {
+              create: {
+                type: ROOM_EVENTS.ROOM_CREATED,
+                payloadJson: JSON.stringify({
+                  hostName: identity.displayName,
+                  name: input.name,
+                  format: input.format,
+                  isPublic: input.isPublic,
+                }),
+              },
+            },
+          },
+          select: { code: true },
         })
 
         createdRoomCode = room.code

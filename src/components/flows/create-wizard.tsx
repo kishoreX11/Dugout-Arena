@@ -41,6 +41,7 @@ import {
 } from '@shared/constants'
 import { formatPrice } from '@shared/rules'
 import { cn } from '@/lib/utils'
+import { warmAuctionEngine } from '@/lib/warm-engine'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -212,6 +213,7 @@ export function CreateWizard({ initialFormat }: { initialFormat: AuctionFormat }
   }, [])
 
   useEffect(() => {
+    warmAuctionEngine()
     if (franchises === null && !franchisesError) void loadFranchises()
     // Mount-only fetch: franchises never change mid-session.
   }, [])

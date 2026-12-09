@@ -114,7 +114,8 @@ io.on('connection', (socket: PuSocket) => {
       const row = await db.socketTicket.findUnique({ where: { tokenHash: sha256(ticket) } })
       if (!row || row.expiresAt.getTime() <= Date.now()) return null
       return row.sessionId
-    } catch {
+    } catch (err) {
+      console.error('[engine] socket ticket auth DB error:', err instanceof Error ? err.message : err)
       return null
     }
   })()

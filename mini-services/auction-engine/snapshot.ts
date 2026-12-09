@@ -6,7 +6,7 @@
  * (myParticipantId / myFranchiseId) so every viewer gets an accurate view
  * of their own seat while sharing all the heavy data.
  */
-import type { AuctionLot, ChatMessage, Participant, Room, RoomEvent, RuleProfile } from '@prisma/client'
+import type { AuctionLot, ChatMessage, Franchise, Participant, Player, Room, RoomEvent, RuleProfile } from '@prisma/client'
 import { db } from './db'
 import { toFranchiseDTO, toPlayerDTO, toPlayerSetDTO, toRuleProfileDTO } from './serialize'
 import { runtimes, runtimeDTO } from './state'
@@ -71,12 +71,31 @@ async function gather(roomId: string): Promise<SnapshotBundle | null> {
 
   const rule = toRuleProfileDTO(room.ruleProfile)
   const franchiseIds = parseIds(room.franchiseIdsJson)
-  const franchiseRows = franchiseIds.length ? await db.franchise.findMany({ where: { id: { in: franchiseIds } } }) : []
+  const poolIds = parseIds(room.poolJson)
+
+  const [franchiseRows, participants, lotRows, poolRows, chatRows, eventRows, retentionRows] = await Promise.all([
+    franchiseIds.length ? db.franchise.findMany({ where: { id: { in: franchiseIds } } }) : Promise.resolve<Franchise[]>([]),
+    db.participant.findMany({ where: { roomId: room.id }, orderBy: { joinedAt: 'asc' } }),
+    db.auctionLot.findMany({ where: { roomId: room.id }, orderBy: { seq: 'asc' } }),
+    poolIds.length ? db.player.findMany({ where: { id: { in: poolIds } } }) : Promise.resolve<Player[]>([]),
+    db.chatMessage.findMany({
+      where: { roomId: room.id },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    }),
+    db.roomEvent.findMany({
+      where: { roomId: room.id },
+      orderBy: { createdAt: 'desc' },
+      take: 30,
+    }),
+    db.roomRetention.findMany({
+      where: { roomId: room.id },
+      orderBy: { retentionOrder: 'asc' },
+    }),
+  ])
+
   const franchiseById = new Map(franchiseRows.map((f) => [f.id, toFranchiseDTO(f)]))
   const franchises = franchiseIds.map((id) => franchiseById.get(id)).filter((f): f is FranchiseDTO => !!f)
-
-  const participants = await db.participant.findMany({ where: { roomId: room.id }, orderBy: { joinedAt: 'asc' } })
-  const lotRows: AuctionLot[] = await db.auctionLot.findMany({ where: { roomId: room.id }, orderBy: { seq: 'asc' } })
   const lots: LotDTO[] = lotRows.map((l) => ({
     id: l.id,
     seq: l.seq,
@@ -86,8 +105,6 @@ async function gather(roomId: string): Promise<SnapshotBundle | null> {
     soldPrice: l.soldPrice,
   }))
 
-  const poolIds = parseIds(room.poolJson)
-  const poolRows = poolIds.length ? await db.player.findMany({ where: { id: { in: poolIds } } }) : []
   const playerById = new Map<string, PlayerDTO>(poolRows.map((p) => [p.id, toPlayerDTO(p)]))
   const poolPlayers = poolIds.map((id) => playerById.get(id)).filter((p): p is PlayerDTO => !!p)
   const hammered = new Set(lotRows.map((l) => l.playerId))
@@ -123,11 +140,6 @@ async function gather(roomId: string): Promise<SnapshotBundle | null> {
     }))
   }
 
-  const chatRows: ChatMessage[] = await db.chatMessage.findMany({
-    where: { roomId: room.id },
-    orderBy: { createdAt: 'desc' },
-    take: 50,
-  })
   const chat: ChatMessageDTO[] = chatRows.reverse().map((m) => ({
     id: m.id,
     participantId: m.participantId,
@@ -138,11 +150,6 @@ async function gather(roomId: string): Promise<SnapshotBundle | null> {
     at: m.createdAt.getTime(),
   }))
 
-  const eventRows: RoomEvent[] = await db.roomEvent.findMany({
-    where: { roomId: room.id },
-    orderBy: { createdAt: 'desc' },
-    take: 30,
-  })
   const recentEvents: RoomEventDTO[] = eventRows.reverse().map((e) => ({
     id: e.id,
     type: e.type,
@@ -150,10 +157,6 @@ async function gather(roomId: string): Promise<SnapshotBundle | null> {
     payloadJson: e.payloadJson,
   }))
 
-  const retentionRows = await db.roomRetention.findMany({
-    where: { roomId: room.id },
-    orderBy: { retentionOrder: 'asc' },
-  })
   const retentions: RetentionRecordDTO[] = retentionRows.map((r) => ({
     id: r.id,
     roomId: r.roomId,
