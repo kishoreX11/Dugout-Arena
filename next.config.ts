@@ -10,6 +10,7 @@ const nextConfig: NextConfig = {
   },
   reactStrictMode: false,
   async rewrites() {
+    if (process.env.VERCEL) return [];
     return [
       {
         source: "/:path*",
